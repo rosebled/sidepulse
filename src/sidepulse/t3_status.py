@@ -63,6 +63,10 @@ T3_IDLE_POLL_SECONDS = 15.0
 # this many seconds, poll every this many seconds). A reply is most likely read
 # and settled right after it lands; older rows fall back to the idle rate.
 T3_SETTLE_DONE_SCHEDULE = ((10.0, 1.0), (60.0, 3.0), (120.0, 5.0))
+# The same for a linked machine's finished thread: its next turn is most likely
+# soon, and polling at the idle rate shows it late or, for a turn shorter than
+# the wait, not at all.
+T3_REMOTE_DONE_SCHEDULE = ((120.0, 2.0), (600.0, 5.0))
 T3_LINKS_REFRESH_SECONDS = 60.0
 # A thread in a project SidePulse hasn't seen refetches that machine's project
 # list, but no more often than this.
@@ -596,9 +600,12 @@ def settled_run_matches(
     return settled_at
 
 
-def settle_done_interval(age_seconds: float) -> float:
+def settle_done_interval(
+    age_seconds: float,
+    schedule: Sequence[tuple[float, float]] = T3_SETTLE_DONE_SCHEDULE,
+) -> float:
     """How often to check a Done row this old for a settle."""
-    for younger_than, interval in T3_SETTLE_DONE_SCHEDULE:
+    for younger_than, interval in schedule:
         if age_seconds < younger_than:
             return interval
     return T3_IDLE_POLL_SECONDS
@@ -625,6 +632,11 @@ class _Tracked:
     provider: str
     reported_monotonic: float
     project: T3Project = T3_UNKNOWN_PROJECT
+    # T3's latest run when reported: a new one means a turn ran in between,
+    # even when it was too short for a poll to see it running.
+    run_id: str | None = None
+    # When a finished thread finished, for the Done poll schedule.
+    finished_at: datetime | None = None
 
 
 class T3StatusPoller:
@@ -683,6 +695,8 @@ class T3StatusPoller:
         self.any_active = False
         # Poll interval the youngest Done row asks for; None without one.
         self.settle_interval: float | None = None
+        # The same for linked machines' Done rows.
+        self.remote_done_interval: float | None = None
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
@@ -720,8 +734,9 @@ class T3StatusPoller:
         if self.state != STATE_CONNECTED:
             return T3_IDLE_POLL_SECONDS
         interval = T3_ACTIVE_POLL_SECONDS if self.any_active else T3_IDLE_POLL_SECONDS
-        if self.settle_interval is not None:
-            interval = min(interval, self.settle_interval)
+        for done_interval in (self.settle_interval, self.remote_done_interval):
+            if done_interval is not None:
+                interval = min(interval, done_interval)
         return interval
 
     # one round
@@ -761,6 +776,7 @@ class T3StatusPoller:
             # A waiting row is settled from T3 within a poll or two.
             any_active = self.check_local_settled() or any_active
             self.any_active = any_active
+            self.remote_done_interval = self._remote_done_interval()
             self._set_state(STATE_CONNECTED)
         except T3AuthError as exc:
             self.client = None
@@ -1040,6 +1056,17 @@ class T3StatusPoller:
         except T3Error:
             return None
 
+    def _remote_done_interval(self) -> float | None:
+        now = self.wall_clock()
+        ages = [
+            (now - tracked.finished_at).total_seconds()
+            for tracked in self.tracked.values()
+            if tracked.finished_at is not None and tracked.status in {"completed", "error"}
+        ]
+        if not ages:
+            return None
+        return settle_done_interval(max(0.0, min(ages)), T3_REMOTE_DONE_SCHEDULE)
+
     def _environment_active(self, environment_id: str) -> bool:
         prefix = f"{environment_id}/"
         return any(
@@ -1073,9 +1100,18 @@ class T3StatusPoller:
             seen.add(key)
             any_active = any_active or active
             project = projects.get(str(thread.get("projectId") or ""), T3_UNKNOWN_PROJECT)
+            run_id = thread.get("latestRunId") if isinstance(thread.get("latestRunId"), str) else None
+            missed_run = (
+                previous is not None
+                and previous.run_id is not None
+                and run_id is not None
+                and previous.run_id != run_id
+            )
             # A project learned after the row was reported (the list failed, or
-            # was renamed) is sent again even when nothing else changed.
-            if previous is not None and previous.status == status and previous.project == project:
+            # was renamed) is sent again even when nothing else changed, and so
+            # is a turn that started and finished between two polls.
+            unchanged = previous is not None and previous.status == status and previous.project == project
+            if unchanged and not missed_run:
                 if not active or now - previous.reported_monotonic < T3_ACTIVE_HEARTBEAT_SECONDS:
                     continue
             record = t3_thread_record(
@@ -1090,7 +1126,8 @@ class T3StatusPoller:
             if record is None:
                 continue
             self.ingest(record)
-            self.tracked[key] = _Tracked(status, record.provider, now, project)
+            finished_at = None if active else record.logged_at
+            self.tracked[key] = _Tracked(status, record.provider, now, project, run_id, finished_at)
 
         # A thread that left the unsettled list was looked at (or archived) in T3.
         departed = [

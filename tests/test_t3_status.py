@@ -23,8 +23,10 @@ KARLY_WSL = "f74a5dc9-341d-418b-a818-5a9f607b7ce8"
 
 
 def thread(thread_id: str, status: str, *, settled: bool = False, title: str = "Fix the build",
-           provider: str = "claudeAgent", updated: datetime = NOW, snoozed: bool = False) -> dict:
+           provider: str = "claudeAgent", updated: datetime = NOW, snoozed: bool = False,
+           run: str | None = None) -> dict:
     return {
+        **({"latestRunId": run} if run else {}),
         "threadId": thread_id,
         "title": title,
         "status": status,
@@ -210,7 +212,41 @@ class PollerTests(unittest.TestCase):
         self.poller.poll_once()
         self.assertEqual(self.statuses(), ["working", "waiting", "completed"])
         self.assertFalse(self.poller.any_active)
+
+    def test_a_finished_thread_is_polled_fast_for_its_next_turn(self) -> None:
+        self.client.threads[KARLY_WSL] = [thread("t1", "completed")]
+        self.poller.poll_once()
+        self.assertEqual(self.poller.next_interval(), 2.0)
+        self.clock.advance(300)
+        self.poller.poll_once()
+        self.assertEqual(self.poller.next_interval(), 5.0)
+        self.clock.advance(600)
+        self.poller.poll_once()
         self.assertEqual(self.poller.next_interval(), t3_status.T3_IDLE_POLL_SECONDS)
+
+        # A fresh finish polls fast again; settling it in T3 leaves nothing to watch.
+        self.client.threads[KARLY_WSL] = [thread("t2", "completed", updated=self.clock.wall)]
+        self.poller.poll_once()
+        self.assertEqual(self.poller.next_interval(), 2.0)
+        self.client.threads[KARLY_WSL] = []
+        self.clock.advance(1)
+        self.poller.poll_once()
+        self.assertEqual(self.poller.next_interval(), t3_status.T3_IDLE_POLL_SECONDS)
+
+    def test_a_turn_too_short_to_see_running_is_still_reported(self) -> None:
+        self.client.threads[KARLY_WSL] = [thread("t1", "completed", run="run:1")]
+        self.poller.poll_once()
+        self.clock.advance(20)
+        self.poller.poll_once()
+        self.assertEqual(self.statuses(), ["completed"])
+
+        finished = self.clock.wall
+        self.client.threads[KARLY_WSL] = [thread("t1", "completed", run="run:2", updated=finished)]
+        self.poller.poll_once()
+        self.assertEqual(self.statuses(), ["completed", "completed"])
+        self.assertEqual(self.records[-1].logged_at, finished)
+        self.poller.poll_once()
+        self.assertEqual(len(self.records), 2)
 
     def test_rows_name_their_project_on_the_linked_machine(self) -> None:
         self.client.projects[KARLY_WSL] = [
