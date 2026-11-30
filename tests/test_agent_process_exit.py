@@ -8,7 +8,14 @@ from pathlib import Path
 import subprocess
 from unittest.mock import patch
 
-from sidepulse.collector import AGENT_PROCESS_CHECK_SECONDS, LiveAgentMonitor, SourceSpec
+from dataclasses import replace
+
+from sidepulse.collector import (
+    AGENT_PROCESS_CHECK_SECONDS,
+    T3_BACKGROUND_EVENT_NAME,
+    LiveAgentMonitor,
+    SourceSpec,
+)
 from sidepulse.models import AgentMode
 from sidepulse.origin import (
     AGENT_PID_KEY,
@@ -71,6 +78,20 @@ class ExitedAgentProcessTests(unittest.TestCase):
         self.assertEqual(status.event_name, "ProcessExited")
         self.assertEqual(self.checks, [(4242, STARTED)])
         self.assertEqual(self.monitor.snapshot(with_extra=False).aggregate.active_count, 0)
+
+    def test_a_row_waiting_on_t3_delegated_tasks_stays_working_after_its_process_exits(self) -> None:
+        self.state = PROCESS_ALIVE
+        self.ingest("Stop", provider="claude", session="s1", **self.with_pid())
+        self.state = PROCESS_GONE
+        # The turn ended and T3 holds the thread for its subagents.
+        with self.monitor.lock:
+            key, status = next(iter(self.monitor.statuses_by_key.items()))
+            self.monitor.statuses_by_key[key] = replace(
+                status, mode=AgentMode.LONG_TASK_PROGRESS, event_name=T3_BACKGROUND_EVENT_NAME,
+            )
+        status = self.only_status()
+        self.assertEqual(status.mode, AgentMode.LONG_TASK_PROGRESS)
+        self.assertEqual(status.event_name, T3_BACKGROUND_EVENT_NAME)
 
     def test_a_live_or_uncheckable_process_keeps_the_session_working(self) -> None:
         for state in (PROCESS_ALIVE, PROCESS_UNKNOWN):

@@ -732,7 +732,9 @@ class LiveAgentMonitor:
             candidates = []
             for status in self.statuses_by_key.values():
                 agent = self.agent_process_by_status.get(status.agent_id)
-                if agent is None or not status_counts_active(status):
+                # A row waiting on its T3 thread's delegated tasks is Working
+                # after its turn ended, so its process is expected to be gone.
+                if agent is None or not status_counts_active(status) or is_local_t3_background_wait(status):
                     continue
                 checked_at = self.agent_process_checked_at.get(status.agent_id)
                 if checked_at is not None and clock - checked_at < AGENT_PROCESS_CHECK_SECONDS:
