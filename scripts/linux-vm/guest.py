@@ -233,9 +233,9 @@ def install(stage):
     if stage == 'main':
         # This fork's main, not sidepulse.io's upstream installer.
         installer = output / 'official-setup.sh'
-        subprocess.run(['curl', '-fsSL', 'https://raw.githubusercontent.com/coledeb/sidepulse/main/scripts/setup.sh',
+        subprocess.run(['curl', '-fsSL', 'https://raw.githubusercontent.com/rosebled/sidepulse/main/scripts/setup.sh',
                         '-o', str(installer)], check=True)
-        env['SIDEPULSE_INSTALL_SPEC'] = 'git+https://github.com/coledeb/sidepulse.git@main'
+        env['SIDEPULSE_INSTALL_SPEC'] = 'git+https://github.com/rosebled/sidepulse.git@main'
     else:
         installer = SOURCE / 'scripts/setup.sh'
         env['SIDEPULSE_INSTALL_SPEC'] = str(SOURCE)

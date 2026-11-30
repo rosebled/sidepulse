@@ -9,7 +9,7 @@ import time
 from urllib.parse import urlencode
 
 
-REPOSITORY = "coledeb/sidepulse"
+REPOSITORY = "rosebled/sidepulse"
 SOURCE = "inteliwear/sidepulse"
 STATUS_CONTEXT = "Upstream merge check"
 BODY = """## Upstream SidePulse updates
@@ -59,7 +59,7 @@ def sync(request=api, dry_run=False):
     if comparison["ahead_by"] == 0:
         return "Your customized main already contains all upstream commits. No PR needed.", None, None
 
-    query = urlencode({"state": "open", "base": "main", "head": "coledeb:upstream"})
+    query = urlencode({"state": "open", "base": "main", "head": "rosebled:upstream"})
     existing = request("GET", f"repos/{REPOSITORY}/pulls?{query}")
     if existing:
         return (f"Update PR is tracking upstream: {existing[0]['html_url']}",

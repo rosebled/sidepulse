@@ -22,7 +22,7 @@ done
 
 PYTHON_BIN=${PYTHON_BIN:-python3}
 # This fork installs itself; upstream is inteliwear/sidepulse.
-INSTALL_SPEC=${SIDEPULSE_INSTALL_SPEC:-"git+https://github.com/coledeb/sidepulse.git"}
+INSTALL_SPEC=${SIDEPULSE_INSTALL_SPEC:-"git+https://github.com/rosebled/sidepulse.git"}
 INSTALL_ROOT=${SIDEPULSE_INSTALL_ROOT:-"$HOME/.local/share/sidepulse"}
 VENV=$INSTALL_ROOT/venv
 BIN_DIR=${SIDEPULSE_BIN_DIR:-"$HOME/.local/bin"}

@@ -18,9 +18,9 @@ from .providers import default_state_dir
 
 # This fork updates from its own repository; sidepulse.io serves upstream's
 # installer, which would replace the fork with inteliwear/sidepulse.
-SETUP_URL = "https://raw.githubusercontent.com/coledeb/sidepulse/main/scripts/setup.sh"
-GITHUB_API = 'https://api.github.com/repos/coledeb/sidepulse'
-GITHUB_MAIN_URL = 'https://github.com/coledeb/sidepulse/commits/main/'
+SETUP_URL = "https://raw.githubusercontent.com/rosebled/sidepulse/main/scripts/setup.sh"
+GITHUB_API = 'https://api.github.com/repos/rosebled/sidepulse'
+GITHUB_MAIN_URL = 'https://github.com/rosebled/sidepulse/commits/main/'
 UPDATE_CHECK_SECONDS = 24 * 60 * 60
 
 
