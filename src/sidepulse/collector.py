@@ -10,7 +10,7 @@ import urllib.parse
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
-from typing import Any, Callable, Collection, Iterable
+from typing import Any, Callable, Collection, Iterable, Mapping
 
 from .claude_session_state import confirmed_idle_at
 from .models import (
@@ -264,40 +264,53 @@ class AgentMonitor:
             if record.session_id and is_codex_composer_prediction(record)
         }
 
-        for record in records:
-            if record.provider == "codex" and record.session_id in self._suppressed_codex_sessions:
+        for logged in records:
+            if logged.provider == "codex" and logged.session_id in self._suppressed_codex_sessions:
                 continue
-            record = resolve_record_session(record, sessions_by_t3_thread)
-            if record is None:
+            resolved = resolve_record_session(logged, sessions_by_t3_thread)
+            if resolved is None:
                 continue
-            if self.t3_delegates.is_delegate(record):
-                statuses_by_key.pop(record.status_key, None)
-                continue
-            metadata = metadata_for_record(
-                record,
-                metadata_by_session,
-                metadata_by_status,
-            )
-            previous = statuses_by_key.get(record.status_key)
-            if is_empty_session_end(record, previous):
-                statuses_by_key.pop(record.status_key, None)
-                continue
-            status = status_from_event(record, metadata, previous=previous)
-            if status is not None:
-                track_pending_permissions(record, pending_permissions_by_key)
-                if should_ignore_status_transition(
-                    previous,
-                    status,
-                    pending_permissions_by_key.get(status.agent_id, {}),
-                    record=record,
-                ):
-                    continue
-                statuses_by_key[status.agent_id] = status
+            for record in claude_subagent_records(resolved, statuses_by_key):
+                self._replay_record(
+                    record, statuses_by_key, metadata_by_session, metadata_by_status, pending_permissions_by_key,
+                )
 
         self._latest_status_signature = signature
         self._latest_statuses_by_key = dict(statuses_by_key)
         self._latest_metadata = (metadata_by_session, metadata_by_status, sessions_by_t3_thread)
         return statuses_by_key
+
+    def _replay_record(
+        self,
+        record: HookEvent,
+        statuses_by_key: dict[str, AgentStatus],
+        metadata_by_session: dict[str, StatusMetadata],
+        metadata_by_status: dict[str, StatusMetadata],
+        pending_permissions_by_key: dict[str, dict[str, None]],
+    ) -> None:
+        if self.t3_delegates.is_delegate(record):
+            statuses_by_key.pop(record.status_key, None)
+            return
+        metadata = metadata_for_record(
+            record,
+            metadata_by_session,
+            metadata_by_status,
+        )
+        previous = statuses_by_key.get(record.status_key)
+        if is_empty_session_end(record, previous):
+            statuses_by_key.pop(record.status_key, None)
+            return
+        status = status_from_event(record, metadata, previous=previous)
+        if status is not None:
+            track_pending_permissions(record, pending_permissions_by_key)
+            if should_ignore_status_transition(
+                previous,
+                status,
+                pending_permissions_by_key.get(status.agent_id, {}),
+                record=record,
+            ):
+                return
+            statuses_by_key[status.agent_id] = status
 
     def _input_signature(self) -> tuple[Any, ...]:
         parts: list[Any] = []
@@ -536,49 +549,54 @@ class LiveAgentMonitor:
                     if self._discard_suppressed_statuses():
                         self.write_latest_state()
                     return
-            record = resolve_record_session(record, self.sessions_by_t3_thread)
-            if record is None:
+            resolved = resolve_record_session(record, self.sessions_by_t3_thread)
+            if resolved is None:
                 return
-            if self.t3_delegates.is_delegate(record):
-                if self.statuses_by_key.pop(record.status_key, None) is not None:
-                    self.write_latest_state()
-                return
-            metadata = metadata_for_record(
-                record,
-                self.metadata_by_session,
-                self.metadata_by_status,
-            )
-            previous = self.statuses_by_key.get(record.status_key)
-            if is_empty_session_end(record, previous):
-                if self.statuses_by_key.pop(record.status_key, None) is not None:
-                    self.write_latest_state()
-                return
-            status = status_from_event(record, metadata, previous=previous)
-            if status is None:
-                return
-            wait = self.browser_waits.get(status.agent_id)
-            if wait and is_parallel_tool_completion(record, status, wait[0]):
-                # Another tool finished while the page call is still open.
-                return
+            for record in claude_subagent_records(resolved, self.statuses_by_key):
+                self._ingest_resolved(record)
 
-            track_pending_permissions(record, self.pending_permissions_by_key)
-            if should_ignore_status_transition(
-                previous,
-                status,
-                self.pending_permissions_by_key.get(status.agent_id, {}),
-                record=record,
-            ):
-                return
-            self.statuses_by_key[status.agent_id] = status
-            call = claude_browser_page_call(record) if status.mode == AgentMode.TOOL_RUNNING else None
-            if call:
-                self.browser_waits[status.agent_id] = (call, record.logged_at)
-            else:
-                self.browser_waits.pop(status.agent_id, None)
-            agent = agent_process_from_record(record)
-            if agent is not None:
-                self.agent_process_by_status[status.agent_id] = agent
-            self.write_latest_state()
+    def _ingest_resolved(self, record: HookEvent) -> None:
+        """Apply one resolved hook record; the caller holds ``self.lock``."""
+        if self.t3_delegates.is_delegate(record):
+            if self.statuses_by_key.pop(record.status_key, None) is not None:
+                self.write_latest_state()
+            return
+        metadata = metadata_for_record(
+            record,
+            self.metadata_by_session,
+            self.metadata_by_status,
+        )
+        previous = self.statuses_by_key.get(record.status_key)
+        if is_empty_session_end(record, previous):
+            if self.statuses_by_key.pop(record.status_key, None) is not None:
+                self.write_latest_state()
+            return
+        status = status_from_event(record, metadata, previous=previous)
+        if status is None:
+            return
+        wait = self.browser_waits.get(status.agent_id)
+        if wait and is_parallel_tool_completion(record, status, wait[0]):
+            # Another tool finished while the page call is still open.
+            return
+
+        track_pending_permissions(record, self.pending_permissions_by_key)
+        if should_ignore_status_transition(
+            previous,
+            status,
+            self.pending_permissions_by_key.get(status.agent_id, {}),
+            record=record,
+        ):
+            return
+        self.statuses_by_key[status.agent_id] = status
+        call = claude_browser_page_call(record) if status.mode == AgentMode.TOOL_RUNNING else None
+        if call:
+            self.browser_waits[status.agent_id] = (call, record.logged_at)
+        else:
+            self.browser_waits.pop(status.agent_id, None)
+        agent = agent_process_from_record(record)
+        if agent is not None:
+            self.agent_process_by_status[status.agent_id] = agent
+        self.write_latest_state()
 
     def t3_remote_rows(self) -> list[RemoteRow]:
         """Shown rows for linked machines' T3 threads, which the poller follows."""
@@ -2232,6 +2250,47 @@ def agent_process_from_record(record: HookEvent) -> tuple[int, str] | None:
     if not isinstance(started, str) or not started.strip():
         return None
     return pid, " ".join(started.split())
+
+
+# Claude Code ends a subagent with this tool call and may send no SubagentStop.
+CLAUDE_SUBAGENT_HANDBACK_TOOL = "SubagentHandback"
+
+
+def claude_subagent_records(
+    record: HookEvent,
+    statuses_by_key: Mapping[str, AgentStatus],
+) -> list[HookEvent]:
+    """``record``, with the SubagentStop it stands for when Claude sent none.
+
+    A subagent's finished ``SubagentHandback`` call is its SubagentStop. The
+    parent's finished foreground ``Agent`` call also names the subagent it ran
+    (``tool_response.agentId``); its row, if still active, is stopped then too.
+    """
+    if record.provider != "claude" or record.event_name != "PostToolUse":
+        return [record]
+    if record.agent_id and record.tool_name == CLAUDE_SUBAGENT_HANDBACK_TOOL:
+        return [replace(record, event_name="SubagentStop", tool_name=None)]
+    if record.agent_id or record.tool_name not in {"Agent", "Task"}:
+        return [record]
+    response = record.raw.get("tool_response")
+    if not isinstance(response, dict) or response.get("status") != "completed":
+        return [record]
+    agent_id = _string_or_none(response.get("agentId"))
+    if not agent_id:
+        return [record]
+    status = statuses_by_key.get(replace(record, agent_id=agent_id).status_key)
+    if status is None or not status_counts_active(status) or status.updated_at > record.logged_at:
+        return [record]
+    # The subagent may have run elsewhere (a worktree): keep its own folder.
+    cwd = status.cwd or record.cwd
+    raw = {key: value for key, value in record.raw.items() if key not in {"tool_input", "tool_response"}}
+    raw |= {"hook_event_name": "SubagentStop", "agent_id": agent_id}
+    if cwd:
+        raw["cwd"] = cwd
+    stop = replace(
+        record, event_name="SubagentStop", agent_id=agent_id, cwd=cwd, tool_name=None, message=None, raw=raw,
+    )
+    return [stop, record]
 
 
 def status_counts_active(status: AgentStatus) -> bool:
