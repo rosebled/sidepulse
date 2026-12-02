@@ -1299,6 +1299,20 @@ class StatusBarController(NSObject):
         self.refresh_settings_window()
 
     @objc.IBAction
+    def setHideTempSessionsFromCheckbox_(self, sender):
+        try:
+            settings = load_settings().with_hide_temp_sessions(sender.state() == NSOnState)
+            save_settings(settings)
+        except OSError as exc:
+            self.set_settings_message(f"Could not save the setting: {exc}")
+            self.refresh_settings_window()
+            return
+        # The daemon rereads settings on its next poll and shows or hides the rows.
+        self.settings = settings
+        self.refresh_settings_window()
+        self.refresh_(None)
+
+    @objc.IBAction
     def saveDarkHours_(self, _sender):
         controls = self.settings_fields["dark_hours"]
         schedule = DarkHours(
@@ -2081,6 +2095,10 @@ class StatusBarController(NSObject):
         set_checkbox_state(
             self.settings_buttons.get("show_menu_bar_icon"),
             self.settings.show_menu_bar_icon,
+        )
+        set_checkbox_state(
+            self.settings_buttons.get("hide_temp_sessions"),
+            self.settings.hide_temp_sessions,
         )
 
         codex = detect_codex_config()
@@ -5320,6 +5338,14 @@ def build_settings_window(target: StatusBarController) -> NSWindow:
     add_label(behavior_tab, "Keep last 10 sessions for", 32, 356, 180, 22)
     retention_hours = add_editable_field(behavior_tab, "", 224, 354, 58, 24)
     add_label(behavior_tab, "hours", 292, 356, 60, 22)
+    hide_temp_sessions = add_checkbox(
+        behavior_tab, "Hide sessions in temp folders", 380, 354, 236, 24,
+        target, "setHideTempSessionsFromCheckbox:",
+    )
+    hide_temp_sessions.setToolTip_(
+        "Sessions run in /tmp or macOS's per-user temp folder are usually scripted "
+        "test runs (such as opencode run). Hidden from the menu and the lights."
+    )
     add_label(behavior_tab, "Idle timeout", 32, 316, 120, 22)
     idle_minutes = add_editable_field(behavior_tab, "", 224, 314, 58, 24)
     add_label(behavior_tab, "minutes", 292, 316, 80, 22)
@@ -5483,6 +5509,7 @@ def build_settings_window(target: StatusBarController) -> NSWindow:
     }
     target.settings_buttons = {
         "show_menu_bar_icon": show_menu_bar_icon,
+        "hide_temp_sessions": hide_temp_sessions,
         "codex_transcripts": codex_transcripts,
         "claude_transcripts": claude_transcripts,
         "battery_power_preview": battery_power_preview,

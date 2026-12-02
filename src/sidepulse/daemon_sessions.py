@@ -143,6 +143,7 @@ class DaemonSessions:
             recover_on_init=False,
         )
         self.monitor.extra_statuses = self.program_statuses
+        self.monitor.hide_temp_sessions = settings.hide_temp_sessions
         self.mirror_lock = threading.Lock()
         self.mirrored: dict[str, str] = {}
         # The ProgramState scope each mirrored row was published under.
@@ -166,6 +167,7 @@ class DaemonSessions:
                 on_local_background=self.set_t3_background,
                 on_remote_settled=self.settled,
                 remote_rows=self.monitor.t3_remote_rows,
+                hidden_root=self.hidden_folder,
             )
             if t3_installed():
                 self.t3_poller.start()
@@ -209,8 +211,18 @@ class DaemonSessions:
         if status is not None and is_local_t3_settle_candidate(status):
             poller.wake()
 
+    def hidden_folder(self, folder: str | None) -> bool:
+        """Whether rows in ``folder`` are hidden (temp folders, by the setting)."""
+        from .origin import is_temp_path
+
+        return self.monitor.hide_temp_sessions and is_temp_path(folder)
+
     def settle(self, row, settled_at: datetime) -> None:
-        if self.settled(lambda: self.monitor.settle_waiting_session(row, settled_at)):
+        status = self.monitor.statuses_by_key.get(row.agent_id)
+        apply = lambda: self.monitor.settle_waiting_session(row, settled_at)  # noqa: E731
+        # A hidden row settles quietly: no Settled animation for a row not shown.
+        settled = apply() if status is not None and self.hidden_folder(status.cwd) else self.settled(apply)
+        if settled:
             log_sessions(f"t3 settled agent={row.agent_id} thread={row.t3_thread_id or 'by-timing'}")
             self.changed()
 
@@ -243,6 +255,7 @@ class DaemonSessions:
         self.monitor.stale_after_seconds = settings.idle_timeout_seconds
         self.monitor.completed_visible_seconds = settings.completed_visible_seconds
         self.monitor.recent_retention_seconds = settings.recent_session_retention_seconds
+        self.monitor.hide_temp_sessions = settings.hide_temp_sessions
         sources = default_sources(settings)
         if sources != self.monitor.recovery_sources:
             # A transcript fallback was turned on or off: read the new sources now.

@@ -231,6 +231,9 @@ DEFAULT_LID_CLOSED_ANIMATION_SECONDS = 1.3
 DEFAULT_LID_OPEN_ANIMATION_SECONDS = 1.0
 DEFAULT_RECENT_SESSION_RETENTION_SECONDS = 48 * 60 * 60
 DEFAULT_COMPLETED_VISIBLE_SECONDS = 20 * 60.0
+# Sessions run in a temp folder (/tmp, macOS's per-user temp folder) are
+# scripted test runs, hidden from the menu and the lights unless turned off.
+DEFAULT_HIDE_TEMP_SESSIONS = True
 DEFAULT_IDLE_TIMEOUT_SECONDS = 60 * 60
 DEFAULT_SLEEP_PREVENTION_MIN_BATTERY_PERCENT = 20.0
 HISTORY_TIMEFRAME_1H_SECONDS = 60 * 60
@@ -464,6 +467,7 @@ class AgentMonitorSettings:
     custom_terminal_path: str = ""
     recent_session_retention_seconds: float = DEFAULT_RECENT_SESSION_RETENTION_SECONDS
     idle_timeout_seconds: float = DEFAULT_IDLE_TIMEOUT_SECONDS
+    hide_temp_sessions: bool = DEFAULT_HIDE_TEMP_SESSIONS
     sleep_prevention_min_battery_percent: float = DEFAULT_SLEEP_PREVENTION_MIN_BATTERY_PERCENT
     history_timeframe_seconds: float = DEFAULT_HISTORY_TIMEFRAME_SECONDS
     setup_screen_completed: bool = False
@@ -954,6 +958,9 @@ class AgentMonitorSettings:
             idle_timeout_seconds=idle_timeout,
         )
 
+    def with_hide_temp_sessions(self, hidden: bool) -> "AgentMonitorSettings":
+        return replace(self, hide_temp_sessions=bool(hidden))
+
     def with_sleep_prevention_battery_safeguard(self, percent: float) -> "AgentMonitorSettings":
         return replace(
             self,
@@ -1012,6 +1019,7 @@ class AgentMonitorSettings:
                 "recent_session_retention_seconds": self.recent_session_retention_seconds,
                 "idle_timeout_seconds": self.idle_timeout_seconds,
                 "completed_visible_seconds": self.completed_visible_seconds,
+                "hide_temp_sessions": self.hide_temp_sessions,
             },
             "sleep_prevention": {
                 "min_battery_percent": self.sleep_prevention_min_battery_percent,
@@ -1198,6 +1206,7 @@ def load_settings(path: Path | None = None) -> AgentMonitorSettings:
         completed_visible_seconds=_nonnegative_float_setting(
             agent_list.get("completed_visible_seconds"), DEFAULT_COMPLETED_VISIBLE_SECONDS,
         ),
+        hide_temp_sessions=_bool_setting(agent_list.get("hide_temp_sessions"), DEFAULT_HIDE_TEMP_SESSIONS),
         idle_timeout_seconds=_nonnegative_float_setting(
             agent_list.get("idle_timeout_seconds", data.get("idle_timeout_seconds")),
             DEFAULT_IDLE_TIMEOUT_SECONDS,

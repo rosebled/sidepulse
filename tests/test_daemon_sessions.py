@@ -17,7 +17,10 @@ from sidepulse.program_transport import ProgramServer, daemon_command, send_hook
 
 def sessions(state=None):
     state = state or ProgramState(publisher='mac')
-    return DaemonSessions(state, monitor=LiveAgentMonitor(recover_on_init=False), start_t3=False)
+    daemon = DaemonSessions(state, monitor=LiveAgentMonitor(recover_on_init=False), start_t3=False)
+    # These tests stand in "/tmp/project" for a real project folder.
+    daemon.monitor.hide_temp_sessions = False
+    return daemon
 
 
 def status(**fields):

@@ -246,6 +246,7 @@ def test_real_installed_hook_replay_through_isolated_socket(tmp_path, monkeypatc
     from sidepulse.daemon_sessions import DaemonSessions
     store = ProgramState(publisher="harness-test")
     sessions = DaemonSessions(store, monitor=LiveAgentMonitor(recover_on_init=False), start_t3=False)
+    sessions.monitor.hide_temp_sessions = False  # the replay runs in pytest's temp folder
     server = ProgramServer(store, on_hook_event=sessions.ingest_line, snapshot=sessions.snapshot)
     try:
         server.start()

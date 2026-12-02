@@ -30,6 +30,7 @@ from .origin import (
     T3CODE_THREAD_KEY,
     T3_NO_PROJECT_NAME,
     is_t3_scratch_path,
+    is_temp_path,
     is_t3code_origin,
     is_transcript_origin,
     PROCESS_GONE,
@@ -181,6 +182,9 @@ class AgentMonitor:
         self._latest_statuses_by_key: dict[str, AgentStatus] | None = None
         self._latest_metadata: tuple[dict[str, StatusMetadata], dict[str, StatusMetadata], dict[str, str]] = ({}, {}, {})
         self._suppressed_codex_sessions: set[str] = set()
+        # Hide sessions run in a temp folder (scripted tests, not work). The
+        # service sets it from settings; off here so a bare monitor shows all.
+        self.hide_temp_sessions = False
 
     @classmethod
     def from_default_sources(
@@ -208,6 +212,8 @@ class AgentMonitor:
         fresh: list[AgentStatus] = []
         stale: list[AgentStatus] = []
         for status in statuses_by_key.values():
+            if self.hide_temp_sessions and is_temp_path(status.cwd):
+                continue
             effective = status_for_snapshot(
                 status,
                 now,
@@ -514,6 +520,9 @@ class LiveAgentMonitor:
         # The menu lists Done rows as recent sessions this long after they
         # leave Done, so settling the thread still clears them until then.
         self.recent_retention_seconds = DEFAULT_RECENT_SESSION_RETENTION_SECONDS
+        # Hide sessions run in a temp folder (scripted tests, not work). The
+        # service sets it from settings; off here so a bare monitor shows all.
+        self.hide_temp_sessions = False
         self.idle_visible_seconds = idle_visible_seconds
         self.post_tool_working_visible_seconds = post_tool_working_visible_seconds
         self.latest_state_path = latest_state_path
@@ -715,6 +724,8 @@ class LiveAgentMonitor:
                 browser_wait_status(status, self.browser_waits.get(status.agent_id), now)
                 for status in self.statuses_by_key.values()
             )
+        if self.hide_temp_sessions:
+            statuses = tuple(status for status in statuses if not is_temp_path(status.cwd))
         if only is not None:
             statuses = tuple(status for status in statuses if only(status))
         snapshot = snapshot_from_statuses(
@@ -731,6 +742,8 @@ class LiveAgentMonitor:
         if not with_extra:
             return snapshot
         extra = tuple(self.extra_statuses())
+        if self.hide_temp_sessions:
+            extra = tuple(status for status in extra if not is_temp_path(status.cwd))
         if only is not None:
             extra = tuple(status for status in extra if only(status))
         return merge_program_statuses(snapshot, extra)

@@ -39,6 +39,29 @@ def is_t3_scratch_path(path: str) -> bool:
     """A folder under, or the root of, T3 Code's ~/.t3/scratch."""
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     return any(parts[i:i + 2] == [".t3", "scratch"] for i in range(len(parts) - 1))
+
+
+def is_temp_path(path: str | None) -> bool:
+    """A folder in a system temp directory: /tmp, macOS's per-user temp folder,
+    or Windows' %TEMP%. Scripted test runs live there; real work does not."""
+    if not path:
+        return False
+    normalized = path.replace("\\", "/")
+    parts = [part for part in normalized.split("/") if part]
+    lowered = [part.lower() for part in parts]
+    drive = bool(parts) and len(parts[0]) == 2 and parts[0][1] == ":" and parts[0][0].isalpha()
+    if drive:
+        return lowered[1:3] == ["windows", "temp"] or any(
+            lowered[i:i + 3] == ["appdata", "local", "temp"] for i in range(1, len(lowered) - 2)
+        )
+    if not normalized.startswith("/"):
+        return False  # relative: no telling where it is
+    if parts[:1] == ["private"]:
+        parts = parts[1:]
+    if parts[:1] == ["tmp"] or parts[:2] == ["var", "tmp"]:
+        return True
+    # macOS: /var/folders/<xx>/<id>/T/...
+    return parts[:2] == ["var", "folders"] and len(parts) >= 5 and parts[4] == "T"
 # The agent process a hook runs under, so the daemon can tell a session whose
 # process is gone (a run killed or exited before its Stop) from a quiet one.
 AGENT_PID_KEY = "agent_pid"
