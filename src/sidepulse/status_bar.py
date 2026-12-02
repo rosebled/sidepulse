@@ -453,7 +453,7 @@ class UpdateMenuItemView(NSView):
             self.state = None
             self.highlighted = False
             self.timer = None
-            self.label = add_label(self, "", 20, 2, frame[1][0] - 28, 18)
+            self.label = add_label(self, "", 28, 2, frame[1][0] - 36, 18)  # lines up with standard items
             self.label.setFont_(NSFont.menuFontOfSize_(0))
             self.label.setAutoresizingMask_(NSViewWidthSizable)
             self.setAutoresizingMask_(NSViewWidthSizable)
