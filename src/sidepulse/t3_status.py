@@ -446,6 +446,10 @@ def sidepulse_status_for_thread(thread: dict[str, Any]) -> str:
     """The SidePulse status a T3 thread shows: working, waiting, completed, error or idle."""
     status = str(thread.get("status") or "").strip().lower()
     unseen = not thread.get("settled") and not thread.get("snoozed")
+    # T3 keeps a thread "running" while it waits on a permission approval; only
+    # its pending requests say it waits on the user.
+    if status in ACTIVE_STATUSES and thread.get("pendingRequestCount"):
+        return "waiting"
     if status == "waiting" and not t3_thread_waits_on_background_work(thread):
         return "waiting"
     if status in ACTIVE_STATUSES:
@@ -772,6 +776,7 @@ class T3StatusPoller:
                     self.last_error = f"{label}: {exc}"
                     any_active = any_active or self._environment_active(environment_id)
                     continue
+                self._read_pending_requests(environment_id, threads)
                 any_active = self._apply(environment_id, label, threads) or any_active
             # A waiting row is settled from T3 within a poll or two.
             any_active = self.check_local_settled() or any_active
@@ -926,6 +931,53 @@ class T3StatusPoller:
             next_cursor = page.get("nextCursor")
             cursor = next_cursor if isinstance(next_cursor, int) and next_cursor > cursor else None
         return threads
+
+    def _read_pending_requests(self, environment_id: str, threads: list[dict[str, Any]]) -> None:
+        """Fill in ``pendingRequestCount`` for a machine's active threads.
+
+        The thread list leaves it out, and a thread waiting on an approval
+        still lists as running; only reading the thread shows the request.
+        """
+        unreachable = False
+        for thread in threads:
+            thread_id = thread.get("threadId")
+            status = str(thread.get("status") or "").strip().lower()
+            if (
+                not isinstance(thread_id, str)
+                or not thread_id
+                or status not in ACTIVE_STATUSES
+                or status == "waiting"
+                or isinstance(thread.get("pendingRequestCount"), int)
+            ):
+                continue
+            detail = None
+            if not unreachable:
+                try:
+                    detail = self.client.call_tool(
+                        "t3_thread_read",
+                        {
+                            "environmentId": environment_id,
+                            "threadId": thread_id,
+                            "limit": 1,
+                            "runLimit": 1,
+                            "maxCharsPerItem": 1,
+                        },
+                    )
+                except T3AuthError:
+                    raise
+                except T3Error as exc:
+                    # One timeout is enough: the machine's other reads would
+                    # each wait as long and hold up every other machine.
+                    self.last_error = f"thread {thread_id}: {exc}"
+                    unreachable = True
+            read = detail.get("thread") if isinstance(detail, dict) else None
+            if isinstance(read, dict) and isinstance(read.get("pendingRequestCount"), int):
+                thread["pendingRequestCount"] = read["pendingRequestCount"]
+                continue
+            # Unread: a row already waiting on the user stays waiting.
+            previous = self.tracked.get(f"{environment_id}/{thread_id}")
+            if previous is not None and previous.status == "waiting":
+                thread["pendingRequestCount"] = 1
 
     def check_local_settled(self) -> bool:
         """Clear hook rows whose T3 thread was settled.

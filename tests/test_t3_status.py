@@ -44,6 +44,8 @@ class FakeClient:
         self.projects: dict[str, list[dict]] = {KARLY_WSL: []}
         self.fail: dict[str, Exception] = {}
         self.calls: list[tuple[str, dict]] = []
+        # thread id -> pendingRequestCount that reading the thread shows
+        self.pending: dict[str, int] = {}
 
     def call_tool(self, name: str, arguments: dict) -> dict:
         self.calls.append((name, arguments))
@@ -56,7 +58,10 @@ class FakeClient:
             if environment in self.fail:
                 raise self.fail[environment]
             assert arguments["settled"] is False and arguments["allProjects"] is True
-            return {"threads": list(self.threads.get(environment, [])), "nextCursor": None}
+            return {"threads": [dict(item) for item in self.threads.get(environment, [])], "nextCursor": None}
+        if name == "t3_thread_read":
+            return {"thread": {"threadId": arguments["threadId"],
+                               "pendingRequestCount": self.pending.get(arguments["threadId"], 0)}}
         if name == "t3_project_list":
             return {"projects": list(self.projects.get(arguments["environmentId"], [])), "nextCursor": None}
         raise AssertionError(name)
@@ -143,6 +148,9 @@ class MappingTests(unittest.TestCase):
             (thread("t", "waiting"), "waiting"),
             (thread("t", "waiting") | {"pendingBackgroundTasks": [{"kind": "subagent"}]}, "working"),
             (thread("t", "waiting") | {"blockedOnThreadWait": True}, "working"),
+            (thread("t", "running") | {"pendingRequestCount": 1}, "waiting"),
+            (thread("t", "running") | {"pendingRequestCount": 0}, "working"),
+            (thread("t", "completed") | {"pendingRequestCount": 1}, "completed"),
             (thread("t", "completed"), "completed"),
             (thread("t", "completed", settled=True), "idle"),
             (thread("t", "completed", snoozed=True), "idle"),
@@ -196,6 +204,54 @@ class PollerTests(unittest.TestCase):
         self.assertTrue(lists)
         self.assertTrue(all(args["includeSubagents"] is False for args in lists))
         self.assertEqual([name for name, _ in self.client.calls if name == "t3_thread_read"], [])
+
+    def test_a_running_thread_waiting_on_an_approval_shows_waiting(self) -> None:
+        # T3 lists the thread as running; only reading it shows the request.
+        self.client.threads[KARLY_WSL] = [thread("t", "running")]
+        self.poller.poll_once()
+        self.assertEqual(self.statuses(), ["working"])
+        self.client.pending["t"] = 1
+        self.clock.advance(3)
+        self.poller.poll_once()
+        self.assertEqual(self.statuses(), ["working", "waiting"])
+        reads = [args for name, args in self.client.calls if name == "t3_thread_read"]
+        self.assertTrue(all(args["environmentId"] == KARLY_WSL for args in reads))
+        self.client.pending["t"] = 0
+        self.clock.advance(3)
+        self.poller.poll_once()
+        self.assertEqual(self.statuses(), ["working", "waiting", "working"])
+
+    def test_a_failed_thread_read_still_reports_the_thread(self) -> None:
+        self.client.fail["t3_thread_read"] = t3_status.T3Error("timed out")
+        self.client.threads[KARLY_WSL] = [thread("t", "running")]
+        self.poller.poll_once()
+        self.assertEqual(self.statuses(), ["working"])
+        self.assertEqual(self.poller.state, t3_status.STATE_CONNECTED)
+
+    def test_a_failed_thread_read_keeps_a_waiting_row_waiting(self) -> None:
+        self.client.threads[KARLY_WSL] = [thread("t", "running"), thread("u", "running")]
+        self.client.pending["t"] = 1
+        self.poller.poll_once()
+        self.assertEqual(sorted(self.statuses()), ["waiting", "working"])
+        self.client.fail["t3_thread_read"] = t3_status.T3Error("timed out")
+        self.client.calls.clear()
+        self.clock.advance(3)
+        self.poller.poll_once()
+        self.assertEqual(len(self.records), 2)  # no flap to working
+        # One timeout stops this machine's other reads for the poll.
+        self.assertEqual(len([name for name, _ in self.client.calls if name == "t3_thread_read"]), 1)
+        del self.client.fail["t3_thread_read"]
+        self.client.pending["t"] = 0
+        self.clock.advance(3)
+        self.poller.poll_once()
+        self.assertEqual(self.records[-1].session_id, "t")
+        self.assertEqual(self.records[-1].raw["sidepulse_status"], "working")
+
+    def test_a_listed_null_request_count_is_still_read(self) -> None:
+        self.client.threads[KARLY_WSL] = [thread("t", "running") | {"pendingRequestCount": None}]
+        self.client.pending["t"] = 1
+        self.poller.poll_once()
+        self.assertEqual(self.statuses(), ["waiting"])
 
     def test_reports_each_change_once(self) -> None:
         self.client.threads[KARLY_WSL] = [thread("t1", "running")]
