@@ -267,6 +267,14 @@ When `main` has changes missing from the build, **Update available** appears in
 the title; clicking it opens the commit history. An offline or failed check is
 reported in the tooltip. Checking does not install updates or change the current branch.
 
+**Check for Updates**, under the version in the menu, checks GitHub `main`
+right away without closing the menu. It shows **No Updates Found** until the
+menu closes; when `main` is newer it downloads that build and turns into
+**Click to Update**, which runs `sidepulse update --headless` with the
+downloaded build and restarts SidePulse. A failed install reopens the old app
+with **Update Failed — Show Log**. The log is
+`~/.local/state/sidepulse/agent-monitor/update/install.log`.
+
 ```sh
 sidepulse update
 sidepulse update --headless

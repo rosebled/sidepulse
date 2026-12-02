@@ -94,7 +94,7 @@ SELECTOR_LITERAL = re.compile(r"^[a-z][A-Za-z0-9_]*:$")
 
 # Classes that can legally be the target of a selector in this codebase.
 def target_classes():
-    return (sb.StatusBarController, vd.VirtualStatusDevice)
+    return (sb.StatusBarController, sb.UpdateMenuItemView, vd.VirtualStatusDevice)
 
 
 def make_status(
@@ -240,6 +240,10 @@ class StatusBarTestCase(unittest.TestCase):
         try:
             cls.app = NSApplication.sharedApplication()
             cls.controller = sb.StatusBarController.alloc().init()
+            # Keep "Check for Updates" away from the real install state.
+            cls.controller._manual_update = sb.ManualUpdate(
+                sb.BuildInfo('1.0', 'a' * 40, ''), Path(tempfile.mkdtemp(prefix='sidepulse-update-test-')),
+            )
         except Exception as exc:  # pragma: no cover - environment dependent
             if os.environ.get("SIDEPULSE_REQUIRE_UI_TESTS") == "1":
                 raise
@@ -618,7 +622,7 @@ class MenuBuildTests(StatusBarTestCase):
                          sb.build_error_menu(RuntimeError('offline'), self.controller)):
                 header = menu.itemAtIndex_(0)
                 self.assertEqual(header.title(), 'SidePulse  0.2.4.dev15 · ' + build.date_label().split()[1] + ' · Update available')
-                self.assertTrue(menu.itemAtIndex_(1).isSeparatorItem())
+                self.assertTrue(menu.itemAtIndex_(1).isSeparatorItem() or menu.itemAtIndex_(2).isSeparatorItem())
                 self.assertEqual(header.toolTip(), build.version + '\n' + build.date_label() + '\nUpdate available from GitHub main…')
                 self.assertEqual(str(header.action()), 'openAppUpdates:')
                 font, _ = header.attributedTitle().attribute_atIndex_effectiveRange_(sb.NSFontAttributeName, len('SidePulse  '), None)
@@ -627,6 +631,34 @@ class MenuBuildTests(StatusBarTestCase):
             with patch.object(sb, 'open_url') as open_url:
                 self.controller.openAppUpdates_(None)
                 open_url.assert_called_once_with(sb.GITHUB_MAIN_URL)
+
+    def test_update_row_sits_under_the_version_and_follows_the_update(self):
+        updates = Mock(state=sb.MANUAL_IDLE)
+        with patch.object(self.controller, '_manual_update', updates, create=True):
+            menu = sb.build_menu(make_snapshot(), sb.STATE_IDLE, self.controller)
+            view = menu.itemAtIndex_(1).view()
+            self.assertIsInstance(view, sb.UpdateMenuItemView)
+            self.assertTrue(menu.itemAtIndex_(2).isSeparatorItem())
+            self.assertEqual(view.label.stringValue(), 'Check for Updates')
+            with patch.object(self.controller, 'check_for_updates') as check:
+                view.mouseUp_(None)
+                check.assert_called_once()
+            for state, title in ((sb.MANUAL_NONE, 'No Updates Found'),
+                                 (sb.MANUAL_READY, 'Click to Update'),
+                                 (sb.MANUAL_DOWNLOADING, 'Downloading Update…')):
+                updates.state = state
+                view.tick_(None)
+                self.assertEqual(view.label.stringValue(), title)
+            # Only checking is offered while nothing waits to install.
+            updates.state = sb.MANUAL_DOWNLOADING
+            with patch.object(self.controller, 'check_for_updates') as check, \
+                 patch.object(self.controller, 'install_downloaded_update') as install:
+                view.mouseUp_(None)
+                check.assert_not_called()
+                install.assert_not_called()
+            self.controller.menuWillOpen_(menu)
+            self.controller.menuDidClose_(menu)
+            updates.menu_closed.assert_called_once()
 
     def test_session_options_offer_the_daemon_supplied_mobile_link(self):
         from dataclasses import replace

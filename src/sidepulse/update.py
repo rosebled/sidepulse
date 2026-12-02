@@ -158,3 +158,207 @@ def update_installation(*, dry_run: bool = False, headless: bool = False) -> int
         print(f"SidePulse update failed: {exc}", file=sys.stderr)
         return 1
     return 0
+
+
+# --- "Check for Updates" in the menu ----------------------------------------
+
+INSTALL_SPEC_URL = 'git+https://github.com/rosebled/sidepulse.git'
+
+MANUAL_IDLE = 'idle'
+MANUAL_CHECKING = 'checking'
+MANUAL_NONE = 'none'  # checked: nothing new
+MANUAL_CHECK_FAILED = 'check_failed'
+MANUAL_DOWNLOADING = 'downloading'
+MANUAL_READY = 'ready'  # downloaded; clicking installs it
+MANUAL_INSTALLING = 'installing'
+MANUAL_INSTALL_FAILED = 'install_failed'
+
+
+def manual_update_dir():
+    return default_state_dir() / 'update'
+
+
+def build_update_wheel(revision, directory):
+    """Download and build ``revision`` of GitHub main into ``directory``; the wheel's path.
+
+    Dependencies are left to the installer, which resolves them anyway.
+    """
+    building = directory.with_name(directory.name + '.partial')
+    subprocess.run(['rm', '-rf', str(building)], check=False)
+    building.mkdir(parents=True)
+    subprocess.run(
+        [sys.executable, '-m', 'pip', 'wheel', '--no-deps', '--quiet', '--wheel-dir', str(building),
+         f'{INSTALL_SPEC_URL}@{revision}'],
+        check=True, capture_output=True, timeout=15 * 60,
+        env=os.environ | {'PIP_NO_INPUT': '1', 'GIT_TERMINAL_PROMPT': '0'},
+    )
+    wheels = list(building.glob('sidepulse-*.whl'))
+    if len(wheels) != 1:
+        raise ValueError('The build did not produce exactly one SidePulse wheel')
+    subprocess.run(['rm', '-rf', str(directory)], check=False)
+    building.rename(directory)
+    return directory / wheels[0].name
+
+
+INSTALL_STALE_SECONDS = 30 * 60
+
+
+def start_detached_install(wheel, log, result):
+    """Run ``sidepulse update`` with ``wheel`` outside this process.
+
+    The installer stops the menu-bar app and its service, so it runs in its
+    own session: stopping the app's launchd job must not stop the installer.
+    It writes its exit status to ``result`` once done, in one step, so a
+    reader never sees it half written.
+    """
+    log.parent.mkdir(parents=True, exist_ok=True)
+    result.unlink(missing_ok=True)
+    subprocess.Popen(
+        ['/bin/sh', '-c',
+         '"$0" -m sidepulse update --headless >"$1" 2>&1; echo $? >"$2.tmp" && mv -f "$2.tmp" "$2"',
+         sys.executable, str(log), str(result)],
+        env=os.environ | {'SIDEPULSE_INSTALL_SPEC': str(wheel)},
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, close_fds=True,
+    )
+
+
+class ManualUpdate:
+    """The menu's "Check for Updates" row: check, download, then install on a click.
+
+    ``state`` is read from the UI thread; checks and downloads run on a
+    background thread. An install outlives this process: ``install-pending``
+    marks one under way and ``install-result`` holds its exit status, so the
+    app it restarts (or the old one, if it never stopped) picks up the outcome.
+    """
+
+    def __init__(self, build=None, directory=None, *, check=check_github_main,
+                 build_wheel=build_update_wheel, start_install=start_detached_install,
+                 clock=time.time):
+        self.build = build or BuildInfo.current()
+        self.directory = directory or manual_update_dir()
+        self.check_main = check
+        self.build_wheel = build_wheel
+        self.start_install = start_install
+        self.clock = clock
+        self.state = MANUAL_IDLE
+        self.wheel = None
+        self.thread = None
+        self.log = self.directory / 'install.log'
+        self.result = self.directory / 'install-result'
+        self.pending = self.directory / 'install-pending'
+        # The menu closed while a check ran: its "nothing new" is not shown.
+        self._dismissed = False
+        self._lock = threading.Lock()
+        self.poll()
+
+    def poll(self):
+        """Pick up an install's outcome; called while the row shows."""
+        with self._lock:
+            if self.state not in (MANUAL_IDLE, MANUAL_INSTALLING):
+                return
+            try:
+                status = self.result.read_text().strip()
+            except OSError:
+                status = None
+            if status is None:
+                try:
+                    age = self.clock() - self.pending.stat().st_mtime
+                except OSError:
+                    age = None
+                if age is not None and age < INSTALL_STALE_SECONDS:
+                    self.state = MANUAL_INSTALLING
+                elif self.state == MANUAL_INSTALLING:
+                    # The installer died without a word (a restart mid-install).
+                    self.pending.unlink(missing_ok=True)
+                    self.state = MANUAL_INSTALL_FAILED
+                return
+            self.pending.unlink(missing_ok=True)
+            if status != '0':
+                self.state = MANUAL_INSTALL_FAILED
+                return
+            self.result.unlink(missing_ok=True)
+            self.state = MANUAL_IDLE
+        self._remove_downloads()
+
+    def _remove_downloads(self, keep=None):
+        try:
+            entries = list(self.directory.iterdir())
+        except OSError:
+            return
+        for entry in entries:
+            if entry.is_dir() and entry != keep:
+                subprocess.run(['rm', '-rf', str(entry)], check=False)
+
+    def check(self):
+        """Start a check; False when one is already under way or an update waits."""
+        with self._lock:
+            if self.state not in (MANUAL_IDLE, MANUAL_NONE, MANUAL_CHECK_FAILED):
+                return False
+            self.state = MANUAL_CHECKING
+            self._dismissed = False
+        self.thread = threading.Thread(target=self._check, name='sidepulse-manual-update', daemon=True)
+        self.thread.start()
+        return True
+
+    def _finish(self, state, wheel=None):
+        with self._lock:
+            if state in (MANUAL_NONE, MANUAL_CHECK_FAILED) and self._dismissed:
+                state = MANUAL_IDLE
+            self.wheel = wheel
+            self.state = state
+
+    def _check(self):
+        try:
+            result = self.check_main(self.build)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            self._finish(MANUAL_CHECK_FAILED)
+            return
+        revision = result.get('main_revision')
+        if result.get('status') != 'available' or not isinstance(revision, str):
+            self._finish(MANUAL_NONE)
+            return
+        with self._lock:
+            self.state = MANUAL_DOWNLOADING
+        target = self.directory / revision
+        try:
+            existing = list(target.glob('sidepulse-*.whl'))
+            wheel = existing[0] if len(existing) == 1 else self.build_wheel(revision, target)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self._finish(MANUAL_CHECK_FAILED)
+            return
+        self._remove_downloads(keep=target)
+        self._finish(MANUAL_READY, wheel)
+
+    def install(self):
+        """Run the installer with the downloaded update; False when none is ready."""
+        with self._lock:
+            if self.state != MANUAL_READY or self.wheel is None:
+                return False
+            self.state = MANUAL_INSTALLING
+            try:
+                self.directory.mkdir(parents=True, exist_ok=True)
+                self.result.unlink(missing_ok=True)
+                self.pending.write_text(str(self.wheel))
+                self.start_install(self.wheel, self.log, self.result)
+            except OSError:
+                self.pending.unlink(missing_ok=True)
+                self.state = MANUAL_INSTALL_FAILED
+                return False
+        return True
+
+    def dismiss_failure(self):
+        """The failed install was looked at: offer a fresh check."""
+        with self._lock:
+            if self.state != MANUAL_INSTALL_FAILED:
+                return
+            self.result.unlink(missing_ok=True)
+            self.state = MANUAL_IDLE
+
+    def menu_closed(self):
+        """A result shown only while the menu stays open clears when it closes."""
+        with self._lock:
+            if self.state in (MANUAL_NONE, MANUAL_CHECK_FAILED):
+                self.state = MANUAL_IDLE
+            elif self.state in (MANUAL_CHECKING, MANUAL_DOWNLOADING):
+                self._dismissed = True

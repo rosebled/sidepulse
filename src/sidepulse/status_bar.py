@@ -68,6 +68,10 @@ try:
         NSStatusBar,
         NSTabView,
         NSTabViewItem,
+        NSTrackingActiveAlways,
+        NSTrackingArea,
+        NSTrackingInVisibleRect,
+        NSTrackingMouseEnteredAndExited,
         NSTextAlignmentRight,
         NSTextField,
         NSTextTab,
@@ -124,7 +128,19 @@ from .device_writer import (
 from .firmware import can_confirm_upgrade, confirm_pro_upgrade
 from .firmware_status import FirmwareStatus, FirmwareStatusReader, install_update
 from .remount import remount_drive
-from .update import BuildInfo, GITHUB_MAIN_URL
+from .update import (
+    BuildInfo,
+    GITHUB_MAIN_URL,
+    MANUAL_CHECK_FAILED,
+    MANUAL_CHECKING,
+    MANUAL_DOWNLOADING,
+    MANUAL_IDLE,
+    MANUAL_INSTALL_FAILED,
+    MANUAL_INSTALLING,
+    MANUAL_NONE,
+    MANUAL_READY,
+    ManualUpdate,
+)
 from .ipc import UICommandServer
 from .program_transport import daemon_command, write_daemon_program as write_led_program
 from .herdr import (
@@ -409,6 +425,135 @@ class AgentAnimationMenuItemView(NSView):
         if target is not None:
             target.setAgentAnimationStyle_(popup)
         popup.menu().cancelTracking()
+
+
+UPDATE_ROW_TITLES = {
+    MANUAL_IDLE: "Check for Updates",
+    MANUAL_CHECKING: "Checking for Updates…",
+    MANUAL_NONE: "No Updates Found",
+    MANUAL_CHECK_FAILED: "Couldn't Check for Updates",
+    MANUAL_DOWNLOADING: "Downloading Update…",
+    MANUAL_READY: "Click to Update",
+    MANUAL_INSTALLING: "Updating…",
+    MANUAL_INSTALL_FAILED: "Update Failed — Show Log",
+}
+UPDATE_ROW_CLICKABLE = frozenset({MANUAL_IDLE, MANUAL_READY, MANUAL_INSTALL_FAILED})
+UPDATE_ROW_HEIGHT = 22
+UPDATE_ROW_POLL_SECONDS = 0.25
+
+
+class UpdateMenuItemView(NSView):
+    """The "Check for Updates" row. Clicking it checks without closing the menu,
+    and its title follows the check, download and install as they run."""
+
+    def initWithFrame_(self, frame):
+        self = objc.super(UpdateMenuItemView, self).initWithFrame_(frame)
+        if self is not None:
+            self.controller = None
+            self.state = None
+            self.highlighted = False
+            self.timer = None
+            self.label = add_label(self, "", 20, 2, frame[1][0] - 28, 18)
+            self.label.setFont_(NSFont.menuFontOfSize_(0))
+            self.label.setAutoresizingMask_(NSViewWidthSizable)
+            self.setAutoresizingMask_(NSViewWidthSizable)
+            self.addTrackingArea_(NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+                ((0, 0), (0, 0)),
+                NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect,
+                self,
+                None,
+            ))
+        return self
+
+    def configureController_(self, controller):
+        self.controller = controller
+        self.refresh()
+
+    def current_state(self) -> str:
+        updates = getattr(self.controller, "manual_update", None)
+        if updates is None:
+            return MANUAL_IDLE
+        updates.poll()
+        return updates.state
+
+    def refresh(self) -> None:
+        state = self.current_state()
+        if state != self.state:
+            self.state = state
+            self.label.setStringValue_(UPDATE_ROW_TITLES.get(state, UPDATE_ROW_TITLES[MANUAL_IDLE]))
+            self.setAccessibilityLabel_(self.label.stringValue())
+        clickable = state in UPDATE_ROW_CLICKABLE
+        if self.highlighted and clickable:
+            color = NSColor.selectedMenuItemTextColor()
+        elif clickable:
+            color = NSColor.labelColor()
+        else:
+            color = NSColor.secondaryLabelColor()
+        self.label.setTextColor_(color)
+        self.setNeedsDisplay_(True)
+
+    def drawRect_(self, rect):
+        if self.highlighted and self.state in UPDATE_ROW_CLICKABLE:
+            NSColor.selectedContentBackgroundColor().setFill()
+            bounds = self.bounds()
+            NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                ((5, 0), (bounds.size.width - 10, bounds.size.height)), 4, 4,
+            ).fill()
+
+    def viewDidMoveToWindow(self):
+        # Poll only while the menu shows the row: the work runs on another thread.
+        if self.window() is not None and self.timer is None:
+            # A menu built while another was open shows its title from then.
+            self.refresh()
+            self.timer = schedule_status_bar_timer(UPDATE_ROW_POLL_SECONDS, self, "tick:")
+        elif self.window() is None and self.timer is not None:
+            self.timer.invalidate()
+            self.timer = None
+            self.highlighted = False
+
+    def tick_(self, _timer):
+        self.refresh()
+
+    def mouseEntered_(self, _event):
+        self.highlighted = True
+        self.refresh()
+
+    def mouseExited_(self, _event):
+        self.highlighted = False
+        self.refresh()
+
+    def mouseUp_(self, event):
+        controller = self.controller
+        if controller is None:
+            return
+        if event is not None:
+            point = self.convertPoint_fromView_(event.locationInWindow(), None)
+            if not self.mouse_inRect_(point, self.bounds()):
+                return  # dragged off the row to cancel
+        state = self.current_state()
+        if state == MANUAL_IDLE:
+            controller.check_for_updates()
+            self.refresh()
+        elif state == MANUAL_READY:
+            self.close_menu()
+            controller.install_downloaded_update()
+        elif state == MANUAL_INSTALL_FAILED:
+            self.close_menu()
+            controller.show_update_log()
+
+    def close_menu(self) -> None:
+        item = self.enclosingMenuItem()
+        menu = item.menu() if item is not None else None
+        if menu is not None:
+            menu.cancelTracking()
+
+
+def build_update_menu_item(target) -> NSMenuItem:
+    item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("Check for Updates", None, "")
+    view = UpdateMenuItemView.alloc().initWithFrame_(((0, 0), (220, UPDATE_ROW_HEIGHT)))
+    view.configureController_(target)
+    item.setView_(view)
+    return item
 
 
 @dataclass(frozen=True)
@@ -857,6 +1002,27 @@ class StatusBarController(NSObject):
     @objc.IBAction
     def openAppUpdates_(self, _sender):
         open_url(GITHUB_MAIN_URL)
+
+    @property
+    def manual_update(self) -> ManualUpdate:
+        updates = getattr(self, "_manual_update", None)
+        if updates is None:
+            updates = self._manual_update = ManualUpdate(self.app_build)
+        return updates
+
+    def check_for_updates(self) -> None:
+        if self.manual_update.check():
+            log_status_bar("update check started")
+
+    def install_downloaded_update(self) -> None:
+        # The installer stops this app and starts the new one.
+        if self.manual_update.install():
+            log_status_bar(f"installing update {self.manual_update.wheel}")
+
+    def show_update_log(self) -> None:
+        updates = self.manual_update
+        subprocess.Popen(["open", str(updates.log)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        updates.dismiss_failure()
 
     def check_firmware(self) -> None:
         roots = tuple(
@@ -1533,6 +1699,7 @@ class StatusBarController(NSObject):
     def menuDidClose_(self, menu):
         if self.tracking_status_menu == menu:
             self.tracking_status_menu = None
+            self.manual_update.menu_closed()
         self.update_status_icon_animation()
 
     @objc.IBAction
@@ -3567,6 +3734,7 @@ def build_menu(snapshot, state: StatusBarState, target: StatusBarController) -> 
     menu.setDelegate_(target)
 
     add_app_info(menu, target)
+    menu.addItem_(build_update_menu_item(target))
     menu.addItem_(NSMenuItem.separatorItem())
 
     menu.addItem_(disabled_menu_item("Agents"))
