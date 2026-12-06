@@ -885,6 +885,12 @@ class StatusBarController(NSObject):
         # so the apptap helper isn't launched every 10s all day (and night).
         if self.tracking_status_menu is not None:
             self.visualizer.refresh_apps_async(self.request_menu_refresh)
+            # The new menu only shows next time it opens, so keep the open
+            # one's row icons in step with the menu-bar glyph.
+            update_open_menu_session_icons(
+                self.tracking_status_menu,
+                coalesced_menu_statuses(menu_statuses(snapshot, self.settings)),
+            )
         self.status_item.setMenu_(build_menu(snapshot, state, self))
 
     def request_menu_refresh(self) -> None:
@@ -6501,6 +6507,29 @@ def build_session_menu_item(
     return item
 
 
+def session_menu_identity(status: AgentStatus) -> tuple:
+    # The same key menu rows are coalesced by, so a row keeps matching when
+    # a later event reports a different origin.
+    return menu_session_coalesce_key(status) or ("agent", status.provider.lower(), status.agent_id)
+
+
+def update_open_menu_session_icons(menu, statuses) -> None:
+    """Refresh an open menu's session rows in place: their icons and the status they open."""
+    current = {session_menu_identity(status): status for status in statuses}
+    for index in range(menu.numberOfItems()):
+        item = menu.itemAtIndex_(index)
+        old = item.representedObject()
+        if not isinstance(old, AgentStatus):
+            continue
+        status = current.get(session_menu_identity(old))
+        if status is None or status == old:
+            continue
+        item.setRepresentedObject_(status)
+        image = session_row_icon_for_status(status)
+        if image is not None and image is not item.image():
+            item.setImage_(image)
+
+
 SESSION_TAG_GAP = 16.0
 
 
@@ -6632,7 +6661,8 @@ def session_row_icon_for_status(status: AgentStatus, *, dark_mode: bool | None =
     if dark_mode is None:
         dark_mode = is_dark_appearance()
     cache_key = (
-        status.mode.value,
+        # The row's state, not its mode: a mid-turn error shows as Working.
+        state_for_status(status),
         status.provider.lower(),
         normalized_origin_text(status.origin),
         dark_mode,

@@ -729,6 +729,36 @@ class MenuBuildTests(StatusBarTestCase):
         self.assertNotIn("No recent sessions", titles)
         self.assert_menu_is_wired(menu)
 
+    def test_open_menu_session_icons_follow_status_changes(self):
+        working = make_status(agent_id="a", display_name="alpha")
+        other = make_status(agent_id="b", display_name="beta", provider="codex")
+        menu = sb.build_menu(make_snapshot(statuses=[working, other]), sb.STATE_WORKING, self.controller)
+        rows = {
+            item.representedObject().agent_id: item
+            for item in walk_menu(menu)
+            if isinstance(item.representedObject(), AgentStatus)
+        }
+        other_image = rows["b"].image()
+        waiting = replace(working, mode=AgentMode.WAITING_FOR_INPUT)
+
+        sb.update_open_menu_session_icons(menu, [waiting, other])
+
+        self.assertEqual(rows["a"].representedObject(), waiting)
+        self.assertIs(rows["a"].image(), sb.session_row_icon_for_status(waiting))
+        self.assertIs(rows["b"].image(), other_image)
+
+        # A mid-turn error reads as Working; a hard failure in the same mode as Error.
+        mid_turn = replace(waiting, mode=AgentMode.BLOCKED_ERROR, event_name="PostToolUseFailure")
+        sb.update_open_menu_session_icons(menu, [mid_turn, other])
+        self.assertIs(rows["a"].image(), sb.session_row_icon_for_status(mid_turn))
+        hard = replace(mid_turn, event_name="StopFailure", origin="Ghostty")
+        sb.update_open_menu_session_icons(menu, [hard, other])
+        self.assertEqual(rows["a"].representedObject(), hard)
+        self.assertIsNot(
+            sb.session_row_icon_for_status(hard), sb.session_row_icon_for_status(mid_turn),
+        )
+        self.assertIs(rows["a"].image(), sb.session_row_icon_for_status(hard))
+
     def test_menu_builds_for_every_agent_mode(self):
         for mode in AgentMode:
             with self.subTest(mode=mode.value):
