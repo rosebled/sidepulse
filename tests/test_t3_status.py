@@ -137,6 +137,20 @@ class RemoteSettleTests(unittest.TestCase):
         self.assertEqual(records[-1].raw["sidepulse_status"], "idle")
         self.assertEqual(settles, [])
 
+    def test_the_copy_of_a_thread_moved_here_settles_without_the_animation(self) -> None:
+        client, clock, records = FakeClient(), Clock(), []
+        poller = make_poller(client, clock, records)
+        settles = []
+        poller.on_remote_settled = lambda apply: settles.append(apply())
+        poller.hidden_thread = lambda env, thread_id: (env, thread_id) == (KARLY_WSL, "t")
+        client.threads[KARLY_WSL] = [thread("t", "completed")]
+        poller.poll_once()
+        client.threads[KARLY_WSL] = []
+        clock.advance(3)
+        poller.poll_once()
+        self.assertEqual(records[-1].raw["sidepulse_status"], "idle")
+        self.assertEqual(settles, [])
+
     def test_a_restored_row_settled_while_sidepulse_was_off_clears_without_animation(self) -> None:
         client, clock, records = FakeClient(), Clock(), []
         poller = make_poller(client, clock, records)

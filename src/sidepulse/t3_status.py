@@ -665,8 +665,12 @@ class T3StatusPoller:
         on_remote_settled: Callable[[Callable[[], bool]], bool] | None = None,
         remote_rows: Callable[[], Iterable[RemoteRow]] | None = None,
         hidden_root: Callable[[str | None], bool] | None = None,
+        hidden_thread: Callable[[str, str], bool] | None = None,
     ) -> None:
         self.ingest = ingest
+        # Whether a linked machine's thread is hidden (the copy left behind
+        # when it moved here): it settles quietly too.
+        self.hidden_thread = hidden_thread
         # Whether a project folder's rows are hidden from the menu: their
         # threads settle quietly, without the Settled animation.
         self.hidden_root = hidden_root
@@ -1193,15 +1197,17 @@ class T3StatusPoller:
         departed = [(key, tracked) for key, tracked in departed if tracked.status != "idle"]
         # Restored rows settled while SidePulse was not running clear quietly:
         # the Settled animation is for a settle the user just made.
-        def quiet(tracked: _Tracked) -> bool:
-            return tracked.status == RESTORED_STATUS or (
-                self.hidden_root is not None and self.hidden_root(tracked.project.root)
+        def quiet(key: str, tracked: _Tracked) -> bool:
+            return (
+                tracked.status == RESTORED_STATUS
+                or (self.hidden_root is not None and self.hidden_root(tracked.project.root))
+                or (self.hidden_thread is not None and self.hidden_thread(environment_id, key[len(prefix):]))
             )
 
         for key, tracked in departed:
-            if quiet(tracked):
+            if quiet(key, tracked):
                 self._report_idle(environment_id, label, key[len(prefix):], tracked.provider, observed_at)
-        departed = [(key, tracked) for key, tracked in departed if not quiet(tracked)]
+        departed = [(key, tracked) for key, tracked in departed if not quiet(key, tracked)]
 
         def report() -> bool:
             for key, tracked in departed:

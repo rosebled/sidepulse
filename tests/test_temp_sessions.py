@@ -103,11 +103,16 @@ def test_a_hidden_local_row_settles_without_the_animation():
     sessions.monitor = SimpleNamespace(
         hide_temp_sessions=True,
         statuses_by_key={"a": SimpleNamespace(cwd="/private/tmp/oc_test"),
-                         "b": SimpleNamespace(cwd="/Users/cole/Projects/x")},
+                         "b": SimpleNamespace(cwd="/Users/cole/Projects/x"),
+                         "moved": SimpleNamespace(cwd="/Users/cole/Projects/x")},
         settle_waiting_session=lambda row, _at: settled.append(row.agent_id) or True,
+        # A thread moved to another machine leaves its row here hidden too.
+        t3_delegates=SimpleNamespace(is_moved_copy=lambda status, _target: status is sessions.monitor.statuses_by_key["moved"]),
     )
     now = datetime.now(timezone.utc)
     sessions.settle(SimpleNamespace(agent_id="a", t3_thread_id="t"), now)
     assert settled == ["a"] and animations == []
     sessions.settle(SimpleNamespace(agent_id="b", t3_thread_id="t"), now)
     assert settled == ["a", "b"] and animations == [1]
+    sessions.settle(SimpleNamespace(agent_id="moved", t3_thread_id="t"), now)
+    assert settled == ["a", "b", "moved"] and animations == [1]

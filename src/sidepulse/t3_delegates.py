@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -49,7 +50,8 @@ _MOVED_AWAY_SESSIONS = (
     "SELECT json_extract(p.payload_json, '$.nativeThreadRef.nativeId')"
     " FROM orchestration_v2_projection_threads t"
     " JOIN orchestration_v2_projection_provider_threads p ON p.thread_id = t.thread_id"
-    " WHERE json_extract(t.payload_json, '$.handoff.state') IS 'departed'"
+    " WHERE instr(t.payload_json, '\"departed\"') > 0"
+    " AND json_extract(t.payload_json, '$.handoff.state') IS 'departed'"
 )
 _PROJECT_TITLE = "SELECT title FROM projection_projects WHERE project_id = ? AND deleted_at IS NULL"
 _THREAD_BY_NATIVE_SESSION = (
@@ -82,8 +84,10 @@ class T3DelegateLookup:
         # as their name, which is how SidePulse knows to hide them.
         self.internal_sessions: set[str] = set()
         self.moved_checked_at: float | None = None
-        self.moved_here_sources: frozenset[tuple[str, str]] = frozenset()
-        self.moved_away_sessions: frozenset[str] = frozenset()
+        self.moved_lock = threading.Lock()
+        # (threads moved here: their source (environment, thread); native
+        # session ids of threads moved away), replaced together.
+        self.moved: tuple[frozenset[tuple[str, str]], frozenset[str]] = (frozenset(), frozenset())
         self.payloads: dict[tuple[str | None, str | None], tuple[float, dict[str, Any] | None]] = {}
 
     def is_delegate(self, record: HookEvent) -> bool:
@@ -166,36 +170,43 @@ class T3DelegateLookup:
         ``link_target`` is the (environment, thread) of a linked machine's T3 row.
         """
         self._refresh_moved()
+        moved_here, moved_away = self.moved
         if link_target is not None:
-            return link_target in self.moved_here_sources
+            return link_target in moved_here
         origin = status.origin
         return (
             bool(status.session_id)
-            and status.session_id in self.moved_away_sessions
+            and status.session_id in moved_away
             and is_t3code_origin(origin)
             and not is_relayed_origin(origin)
         )
 
     def _refresh_moved(self) -> None:
-        now = self.monotonic()
-        if self.moved_checked_at is not None and now - self.moved_checked_at < T3_TITLE_RECHECK_SECONDS:
-            return
-        self.moved_checked_at = now
-        if not self.state_db.exists():
-            return
-        try:
-            connection = sqlite3.connect(f"file:{self.state_db}?mode=ro", uri=True, timeout=0.5)
+        # Snapshots run on several threads; one reads the database while the
+        # others wait for its answer rather than use an older one.
+        with self.moved_lock:
+            now = self.monotonic()
+            if self.moved_checked_at is not None and now - self.moved_checked_at < T3_TITLE_RECHECK_SECONDS:
+                return
+            if not self.state_db.exists():
+                self.moved_checked_at = now
+                return
             try:
-                here = connection.execute(_MOVED_HERE_SOURCES).fetchall()
-                away = connection.execute(_MOVED_AWAY_SESSIONS).fetchall()
-            finally:
-                connection.close()
-        except sqlite3.Error:
-            return  # keep what was known
-        self.moved_here_sources = frozenset(
-            (env, thread) for env, thread in here if isinstance(env, str) and isinstance(thread, str)
-        )
-        self.moved_away_sessions = frozenset(row[0] for row in away if isinstance(row[0], str) and row[0])
+                connection = sqlite3.connect(f"file:{self.state_db}?mode=ro", uri=True, timeout=0.5)
+                try:
+                    here = connection.execute(_MOVED_HERE_SOURCES).fetchall()
+                    away = connection.execute(_MOVED_AWAY_SESSIONS).fetchall()
+                finally:
+                    connection.close()
+            except sqlite3.Error:
+                # Keep what was known and try again soon (T3 may be writing).
+                self.moved_checked_at = now - T3_TITLE_RECHECK_SECONDS + T3_UNKNOWN_RECHECK_SECONDS
+                return
+            self.moved = (
+                frozenset((env, thread) for env, thread in here if isinstance(env, str) and isinstance(thread, str)),
+                frozenset(row[0] for row in away if isinstance(row[0], str) and row[0]),
+            )
+            self.moved_checked_at = now
 
     def _recent_payload(self, thread_id: str | None, session_id: str | None) -> dict[str, Any] | None:
         """``_thread_payload``, shared with the delegate check on the same record."""
