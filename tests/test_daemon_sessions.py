@@ -324,3 +324,18 @@ def test_hooks_record_their_herdr_pane():
     with patch.object(herdr, 'current_pane_scope', side_effect=OSError('busy')):
         assert 'herdr_pane_scope' not in annotate_payload_with_origin('claude', {'session_id': 's1'}, env=env)
     assert 'herdr_pane_scope' not in annotate_payload_with_origin('claude', {'session_id': 's1'}, env={})
+
+
+def test_get_state_drops_old_idle_rows_but_keeps_program_rows():
+    from sidepulse.collector import MonitorSnapshot, aggregate_status
+    daemon = sessions()
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(seconds=daemon.monitor.recent_retention_seconds + 60)
+    stale = (status(agent_id='claude:session:old', session_id='old', mode=AgentMode.COMPLETED, updated_at=old, stale=True),
+             status(agent_id='claude:session:new', session_id='new', mode=AgentMode.COMPLETED, updated_at=now, stale=True),
+             status(agent_id='herdr:pane', session_id=None, mode=AgentMode.IDLE_READY, updated_at=old, stale=True, seq=3))
+    full = MonitorSnapshot(aggregate_status((), stale), (), stale, (), now)
+    with patch.object(daemon.monitor, 'snapshot', return_value=full):
+        snapshot = daemon.snapshot()
+    assert [row.agent_id for row in snapshot.stale_statuses] == ['claude:session:new', 'herdr:pane']
+    assert snapshot.aggregate.stale_count == 2

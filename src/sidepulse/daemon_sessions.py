@@ -302,16 +302,20 @@ class DaemonSessions:
         aggregate = snapshot.aggregate
         if aggregate.representative is not None:
             aggregate = replace(aggregate, representative=clipped_status(aggregate.representative))
+        # Older idle rows are never shown (the menu keeps recent sessions only)
+        # and weeks of them made get_state too big to send within its timeout.
+        # Program rows (Herdr panes, OSC programs) stay: they hold until their
+        # program clears them, and a reconcile must still see them to do so.
+        stale = tuple(
+            clipped_status(row) for row in snapshot.stale_statuses
+            if row.seq is not None or row.session_link
+            or row.age_seconds(snapshot.collected_at) <= self.monitor.recent_retention_seconds
+        )
         return replace(
             snapshot,
-            aggregate=aggregate,
+            aggregate=replace(aggregate, stale_count=len(stale)),
             statuses=tuple(clipped_status(row, self.session_link(row)) for row in snapshot.statuses),
-            # Older rows are never shown (the menu keeps recent sessions only) and
-            # weeks of them made get_state too big to send within its timeout.
-            stale_statuses=tuple(
-                clipped_status(row) for row in snapshot.stale_statuses
-                if row.age_seconds(snapshot.collected_at) <= self.monitor.recent_retention_seconds
-            ),
+            stale_statuses=stale,
         )
 
     def changed(self) -> None:

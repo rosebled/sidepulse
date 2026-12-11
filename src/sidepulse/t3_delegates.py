@@ -33,6 +33,7 @@ T3_TITLE_RECHECK_SECONDS = 30.0
 T3_PLACEHOLDER_TITLES = frozenset({"", "new thread"})
 
 _THREAD_BY_ID = "SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ?"
+_PROJECT_TITLE = "SELECT title FROM projection_projects WHERE project_id = ? AND deleted_at IS NULL"
 _THREAD_BY_NATIVE_SESSION = (
     "SELECT t.payload_json FROM orchestration_v2_projection_provider_threads p"
     " JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id"
@@ -58,7 +59,11 @@ class T3DelegateLookup:
         self.monotonic = monotonic
         self.known: dict[str, bool] = {}
         self.unknown_checked_at: dict[str, float] = {}
-        self.titles: dict[str, tuple[float, str | None]] = {}
+        self.titles: dict[str, tuple[float, tuple[str | None, str | None]]] = {}
+        # Sessions T3 runs for its own jobs (naming a thread) keep their prompt
+        # as their name, which is how SidePulse knows to hide them.
+        self.internal_sessions: set[str] = set()
+        self.payloads: dict[tuple[str | None, str | None], tuple[float, dict[str, Any] | None]] = {}
 
     def is_delegate(self, record: HookEvent) -> bool:
         """Whether ``record`` comes from a T3 subagent on this Mac."""
@@ -89,7 +94,7 @@ class T3DelegateLookup:
         checked_at = self.unknown_checked_at.get(key)
         if checked_at is not None and now - checked_at < T3_UNKNOWN_RECHECK_SECONDS:
             return False
-        payload = self._thread_payload(thread_id, session_id)
+        payload = self._recent_payload(thread_id, session_id)
         if payload is None:
             self.unknown_checked_at[key] = now
             return False
@@ -97,32 +102,64 @@ class T3DelegateLookup:
         self.known[key] = is_delegated_thread(payload)
         return self.known[key]
 
-    def thread_title(self, record: HookEvent) -> str | None:
-        """T3's title for the thread a local T3-hosted hook ``record`` belongs to.
+    def thread_title(self, record: HookEvent, *, internal_prompt: bool = False) -> tuple[str | None, str | None]:
+        """T3's thread title and project name for a local T3-hosted hook ``record``.
 
-        Local sessions are otherwise named after their first prompt, which for a
-        thread moved here from another machine is T3's handoff message.
+        Local sessions are otherwise named after their first prompt and folder,
+        which for a thread moved here from another machine are T3's handoff
+        message and its worktree's folder (``main``).
         """
         origin = record.origin or record.raw.get("agent_origin")
         origin = origin if isinstance(origin, str) else None
         if not is_t3code_origin(origin) or is_relayed_origin(origin):
-            return None
+            return None, None
         thread_id = record.raw.get(T3CODE_THREAD_KEY)
         thread_id = thread_id if isinstance(thread_id, str) and thread_id else None
         if not thread_id and not record.session_id:
-            return None
-        key = f"{record.provider}:{record.session_id or thread_id}"
+            return None, None
+        key = f"{record.provider}:{record.session_id}:{thread_id}"
+        if internal_prompt or key in self.internal_sessions:
+            self.internal_sessions.add(key)
+            return None, None
         now = self.monotonic()
         cached = self.titles.get(key)
         if cached is not None and now - cached[0] < T3_TITLE_RECHECK_SECONDS:
             return cached[1]
-        payload = self._thread_payload(thread_id, record.session_id)
+        payload = self._recent_payload(thread_id, record.session_id)
         title = payload.get("title") if payload else None
         title = title.strip() if isinstance(title, str) else None
         if title and title.lower() in T3_PLACEHOLDER_TITLES:
             title = None
-        self.titles[key] = (now, title)
-        return title
+        project_id = payload.get("projectId") if payload else None
+        project = self._project_title(project_id) if isinstance(project_id, str) and project_id else None
+        if payload is None:
+            # T3 may not have recorded the thread yet: look again soon.
+            self.titles[key] = (now - T3_TITLE_RECHECK_SECONDS + T3_UNKNOWN_RECHECK_SECONDS, (None, None))
+        else:
+            self.titles[key] = (now, (title or None, project))
+        return title or None, project
+
+    def _recent_payload(self, thread_id: str | None, session_id: str | None) -> dict[str, Any] | None:
+        """``_thread_payload``, shared with the delegate check on the same record."""
+        now = self.monotonic()
+        cached = self.payloads.get((thread_id, session_id))
+        if cached is not None and now - cached[0] < T3_UNKNOWN_RECHECK_SECONDS:
+            return cached[1]
+        payload = self._thread_payload(thread_id, session_id)
+        self.payloads[(thread_id, session_id)] = (now, payload)
+        return payload
+
+    def _project_title(self, project_id: str) -> str | None:
+        try:
+            connection = sqlite3.connect(f"file:{self.state_db}?mode=ro", uri=True, timeout=0.5)
+            try:
+                row = connection.execute(_PROJECT_TITLE, (project_id,)).fetchone()
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            return None
+        title = row[0].strip() if row and isinstance(row[0], str) else None
+        return title or None
 
     def _thread_payload(self, thread_id: str | None, session_id: str | None) -> dict[str, Any] | None:
         if not self.state_db.exists():

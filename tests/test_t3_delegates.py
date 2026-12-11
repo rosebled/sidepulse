@@ -34,6 +34,7 @@ class T3DelegateLookupTests(unittest.TestCase):
             "CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, payload_json TEXT);"
             "CREATE TABLE orchestration_v2_projection_provider_threads"
             " (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, updated_at TEXT, payload_json TEXT);"
+            "CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT);"
         )
         self.clock = 0.0
         self.lookup = T3DelegateLookup(self.db, monotonic=lambda: self.clock)
@@ -51,22 +52,41 @@ class T3DelegateLookupTests(unittest.TestCase):
         self.connection.commit()
 
     def test_local_session_takes_its_t3_thread_title(self) -> None:
-        self.add_thread("thread:import:moved", "ses_moved", title="Raycast Widgets")
+        self.connection.execute("INSERT INTO projection_projects VALUES ('p1', 'tinycast-space', NULL)")
+        self.add_thread("thread:import:moved", "ses_moved", title="Raycast Widgets", projectId="p1")
         record = event("ses_moved", origin="Claude in T3 Code", provider="claude")
         record = HookEvent(**{**record.__dict__, "event_name": "UserPromptSubmit",
                               "raw": {**record.raw, "prompt": '[T3 Code: the agent in T3 thread "x"] go'}})
-        self.assertEqual(title_from_event(with_t3_thread_title(record, self.lookup)), "Raycast Widgets")
+        named = with_t3_thread_title(record, self.lookup)
+        self.assertEqual(title_from_event(named), "Raycast Widgets")
+        self.assertEqual(named.raw["sidepulse_project"], "tinycast-space")
 
     def test_thread_title_skips_placeholders_relayed_rows_and_rechecks(self) -> None:
         self.add_thread("t1", "ses_new", title="New thread")
-        self.assertIsNone(self.lookup.thread_title(event("ses_new")))
+        self.assertEqual(self.lookup.thread_title(event("ses_new")), (None, None))
         self.connection.execute("UPDATE orchestration_v2_projection_threads SET payload_json = ? WHERE thread_id = 't1'",
                                 (json.dumps({"title": "Named Later"}),))
         self.connection.commit()
-        self.assertIsNone(self.lookup.thread_title(event("ses_new")))
+        self.assertEqual(self.lookup.thread_title(event("ses_new")), (None, None))
         self.clock += T3_TITLE_RECHECK_SECONDS
-        self.assertEqual(self.lookup.thread_title(event("ses_new")), "Named Later")
-        self.assertIsNone(self.lookup.thread_title(event("ses_new", origin="OpenCode")))
+        self.assertEqual(self.lookup.thread_title(event("ses_new")), ("Named Later", None))
+        self.assertEqual(self.lookup.thread_title(event("ses_new", origin="OpenCode")), (None, None))
+
+    def test_a_miss_before_t3_records_the_thread_is_retried_with_its_thread_id(self) -> None:
+        self.add_thread("t1", None, title="Raycast Widgets")
+        self.assertEqual(self.lookup.thread_title(event("ses_1", provider="claude", origin="Claude in T3 Code")),
+                         (None, None))
+        self.clock += 1
+        self.assertEqual(self.lookup.thread_title(event("ses_1", provider="claude", origin="Claude in T3 Code",
+                                                        thread_id="t1"))[0], "Raycast Widgets")
+
+    def test_t3_title_jobs_keep_their_prompt_so_they_stay_hidden(self) -> None:
+        self.add_thread("t1", None, title="Raycast Widgets")
+        base = event("ses_bg", provider="claude", origin="Claude in T3 Code", thread_id="t1")
+        prompt = HookEvent(**{**base.__dict__, "event_name": "UserPromptSubmit",
+                              "raw": {**base.raw, "prompt": "Regenerate the title for an existing T3 Code thread"}})
+        self.assertNotIn("sidepulse_title", with_t3_thread_title(prompt, self.lookup).raw)
+        self.assertNotIn("sidepulse_title", with_t3_thread_title(base, self.lookup).raw)
 
     def test_remote_and_local_delegates_are_hidden(self) -> None:
         self.add_thread("mcp:launch:remote", "ses_remote",

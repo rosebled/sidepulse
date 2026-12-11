@@ -1689,13 +1689,20 @@ def browser_wait_status(
 
 
 def with_t3_thread_title(record: HookEvent, lookup: T3DelegateLookup) -> HookEvent:
-    """Name a local T3-hosted session after its T3 thread, not its first prompt."""
-    if record.raw.get("sidepulse_title"):
+    """Name a local T3-hosted session after its T3 thread and project."""
+    if record.raw.get("sidepulse_title") and record.raw.get("sidepulse_project"):
         return record
-    title = lookup.thread_title(record)
-    if not title:
+    prompt = _string_or_none(record.raw.get("prompt")) or ""
+    internal = any(text in prompt.lower() for text in HOST_INTERNAL_PROMPTS)
+    title, project = lookup.thread_title(record, internal_prompt=internal)
+    extra = {}
+    if title and not record.raw.get("sidepulse_title"):
+        extra["sidepulse_title"] = title
+    if project and not record.raw.get("sidepulse_project"):
+        extra["sidepulse_project"] = project
+    if not extra:
         return record
-    return replace(record, raw={**record.raw, "sidepulse_title": title})
+    return replace(record, raw={**record.raw, **extra})
 
 
 def resolve_record_session(
