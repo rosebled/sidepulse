@@ -26,6 +26,11 @@ T3_STATE_DB = Path.home() / ".t3" / "userdata" / "statev2.sqlite"
 # A session T3 hasn't recorded yet (its first hook can beat the projection) is
 # looked up again after this long.
 T3_UNKNOWN_RECHECK_SECONDS = 5.0
+# Thread titles change (T3 names a thread after its first turn, and the user
+# can rename it), so a looked-up title is read again after this long.
+T3_TITLE_RECHECK_SECONDS = 30.0
+# Titles T3 uses before it has named a thread.
+T3_PLACEHOLDER_TITLES = frozenset({"", "new thread"})
 
 _THREAD_BY_ID = "SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ?"
 _THREAD_BY_NATIVE_SESSION = (
@@ -53,6 +58,7 @@ class T3DelegateLookup:
         self.monotonic = monotonic
         self.known: dict[str, bool] = {}
         self.unknown_checked_at: dict[str, float] = {}
+        self.titles: dict[str, tuple[float, str | None]] = {}
 
     def is_delegate(self, record: HookEvent) -> bool:
         """Whether ``record`` comes from a T3 subagent on this Mac."""
@@ -90,6 +96,33 @@ class T3DelegateLookup:
         self.unknown_checked_at.pop(key, None)
         self.known[key] = is_delegated_thread(payload)
         return self.known[key]
+
+    def thread_title(self, record: HookEvent) -> str | None:
+        """T3's title for the thread a local T3-hosted hook ``record`` belongs to.
+
+        Local sessions are otherwise named after their first prompt, which for a
+        thread moved here from another machine is T3's handoff message.
+        """
+        origin = record.origin or record.raw.get("agent_origin")
+        origin = origin if isinstance(origin, str) else None
+        if not is_t3code_origin(origin) or is_relayed_origin(origin):
+            return None
+        thread_id = record.raw.get(T3CODE_THREAD_KEY)
+        thread_id = thread_id if isinstance(thread_id, str) and thread_id else None
+        if not thread_id and not record.session_id:
+            return None
+        key = f"{record.provider}:{record.session_id or thread_id}"
+        now = self.monotonic()
+        cached = self.titles.get(key)
+        if cached is not None and now - cached[0] < T3_TITLE_RECHECK_SECONDS:
+            return cached[1]
+        payload = self._thread_payload(thread_id, record.session_id)
+        title = payload.get("title") if payload else None
+        title = title.strip() if isinstance(title, str) else None
+        if title and title.lower() in T3_PLACEHOLDER_TITLES:
+            title = None
+        self.titles[key] = (now, title)
+        return title
 
     def _thread_payload(self, thread_id: str | None, session_id: str | None) -> dict[str, Any] | None:
         if not self.state_db.exists():

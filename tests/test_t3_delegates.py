@@ -8,7 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sidepulse.models import HookEvent
-from sidepulse.t3_delegates import T3DelegateLookup
+from sidepulse.collector import title_from_event, with_t3_thread_title
+from sidepulse.t3_delegates import T3_TITLE_RECHECK_SECONDS, T3DelegateLookup
 
 NOW = datetime(2026, 11, 14, 22, 0, tzinfo=timezone.utc)
 
@@ -48,6 +49,24 @@ class T3DelegateLookupTests(unittest.TestCase):
                  json.dumps({"nativeThreadRef": {"nativeId": native_id}})),
             )
         self.connection.commit()
+
+    def test_local_session_takes_its_t3_thread_title(self) -> None:
+        self.add_thread("thread:import:moved", "ses_moved", title="Raycast Widgets")
+        record = event("ses_moved", origin="Claude in T3 Code", provider="claude")
+        record = HookEvent(**{**record.__dict__, "event_name": "UserPromptSubmit",
+                              "raw": {**record.raw, "prompt": '[T3 Code: the agent in T3 thread "x"] go'}})
+        self.assertEqual(title_from_event(with_t3_thread_title(record, self.lookup)), "Raycast Widgets")
+
+    def test_thread_title_skips_placeholders_relayed_rows_and_rechecks(self) -> None:
+        self.add_thread("t1", "ses_new", title="New thread")
+        self.assertIsNone(self.lookup.thread_title(event("ses_new")))
+        self.connection.execute("UPDATE orchestration_v2_projection_threads SET payload_json = ? WHERE thread_id = 't1'",
+                                (json.dumps({"title": "Named Later"}),))
+        self.connection.commit()
+        self.assertIsNone(self.lookup.thread_title(event("ses_new")))
+        self.clock += T3_TITLE_RECHECK_SECONDS
+        self.assertEqual(self.lookup.thread_title(event("ses_new")), "Named Later")
+        self.assertIsNone(self.lookup.thread_title(event("ses_new", origin="OpenCode")))
 
     def test_remote_and_local_delegates_are_hidden(self) -> None:
         self.add_thread("mcp:launch:remote", "ses_remote",

@@ -298,6 +298,7 @@ class AgentMonitor:
         if self.t3_delegates.is_delegate(record):
             statuses_by_key.pop(record.status_key, None)
             return
+        record = with_t3_thread_title(record, self.t3_delegates)
         metadata = metadata_for_record(
             record,
             metadata_by_session,
@@ -575,6 +576,7 @@ class LiveAgentMonitor:
             if self.statuses_by_key.pop(record.status_key, None) is not None:
                 self.write_latest_state()
             return
+        record = with_t3_thread_title(record, self.t3_delegates)
         metadata = metadata_for_record(
             record,
             self.metadata_by_session,
@@ -1684,6 +1686,16 @@ def browser_wait_status(
     ):
         return status
     return replace(status, mode=AgentMode.WAITING_FOR_INPUT, message=CLAUDE_BROWSER_WAIT_MESSAGE)
+
+
+def with_t3_thread_title(record: HookEvent, lookup: T3DelegateLookup) -> HookEvent:
+    """Name a local T3-hosted session after its T3 thread, not its first prompt."""
+    if record.raw.get("sidepulse_title"):
+        return record
+    title = lookup.thread_title(record)
+    if not title:
+        return record
+    return replace(record, raw={**record.raw, "sidepulse_title": title})
 
 
 def resolve_record_session(
