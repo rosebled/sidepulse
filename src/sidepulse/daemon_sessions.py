@@ -306,7 +306,12 @@ class DaemonSessions:
             snapshot,
             aggregate=aggregate,
             statuses=tuple(clipped_status(row, self.session_link(row)) for row in snapshot.statuses),
-            stale_statuses=tuple(clipped_status(row) for row in snapshot.stale_statuses),
+            # Older rows are never shown (the menu keeps recent sessions only) and
+            # weeks of them made get_state too big to send within its timeout.
+            stale_statuses=tuple(
+                clipped_status(row) for row in snapshot.stale_statuses
+                if row.age_seconds(snapshot.collected_at) <= self.monitor.recent_retention_seconds
+            ),
         )
 
     def changed(self) -> None:
