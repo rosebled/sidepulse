@@ -8,11 +8,12 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Collection, Iterable, Mapping
 
 from .claude_session_state import confirmed_idle_at
+from .codex_approvals import ApprovalWait, CodexApprovalTracker
 from .models import (
     MODE_PRIORITY,
     AgentMode,
@@ -544,6 +545,10 @@ class LiveAgentMonitor:
         self._suppressed_codex_sessions: set[str] = set()
         # Rows running a Claude browser page call: agent_id -> (call id, started).
         self.browser_waits: dict[str, tuple[str, datetime]] = {}
+        # Codex rows waiting on a shell approval whose call is known, so the
+        # answer can be read from Codex's log before the command ends.
+        self.codex_approvals = CodexApprovalTracker()
+        self.codex_approval_waits: dict[str, ApprovalWait] = {}
         self.load_latest_state()
         if recover_on_init:
             self.reconcile_recovery_sources()
@@ -576,6 +581,7 @@ class LiveAgentMonitor:
             self.metadata_by_status,
         )
         previous = self.statuses_by_key.get(record.status_key)
+        approval_wait = self.codex_approvals.observe(record)
         if is_empty_session_end(record, previous):
             if self.statuses_by_key.pop(record.status_key, None) is not None:
                 self.write_latest_state()
@@ -597,6 +603,10 @@ class LiveAgentMonitor:
         ):
             return
         self.statuses_by_key[status.agent_id] = status
+        if approval_wait is not None and status.mode == AgentMode.WAITING_FOR_INPUT:
+            self.codex_approval_waits[status.agent_id] = approval_wait
+        else:
+            self.codex_approval_waits.pop(status.agent_id, None)
         call = claude_browser_page_call(record) if status.mode == AgentMode.TOOL_RUNNING else None
         if call:
             self.browser_waits[status.agent_id] = (call, record.logged_at)
@@ -606,6 +616,52 @@ class LiveAgentMonitor:
         if agent is not None:
             self.agent_process_by_status[status.agent_id] = agent
         self.write_latest_state()
+
+    def resolve_codex_approvals(self) -> bool:
+        """Move Codex rows whose shell approval was answered back to work.
+
+        Approved commands show as running until their result arrives; denied
+        ones as Working. False if no row changed.
+        """
+        with self.lock:
+            waits = dict(self.codex_approval_waits)
+            stamps = {
+                key: status.updated_at
+                for key in waits
+                if (status := self.statuses_by_key.get(key)) is not None
+                and status.mode == AgentMode.WAITING_FOR_INPUT
+                and status.event_name == "PermissionRequest"
+            }
+            for key in waits.keys() - stamps.keys():
+                self.codex_approval_waits.pop(key, None)
+        # Read the log outside the lock; hooks must not wait on it.
+        decisions = self.codex_approvals.decisions({key: waits[key] for key in stamps})
+        changed = False
+        now = datetime.now(timezone.utc)
+        with self.lock:
+            for key, approved in decisions.items():
+                status = self.statuses_by_key.get(key)
+                # A newer hook (another prompt, a result, a stop) always wins.
+                if (status is None or status.updated_at != stamps[key]
+                        or self.codex_approval_waits.get(key) != waits[key]):
+                    continue
+                del self.codex_approval_waits[key]
+                self.codex_approvals.resolved(waits[key])
+                # Answering the newest request answers the older ones too.
+                self.pending_permissions_by_key.pop(key, None)
+                self.statuses_by_key[key] = replace(
+                    status,
+                    mode=AgentMode.TOOL_RUNNING if approved else AgentMode.WORKING,
+                    event_name="PermissionResolved",
+                    message=None,
+                    tool_name=status.tool_name if approved else None,
+                    # Newer than the request, so a history replay cannot undo it.
+                    updated_at=max(now, status.updated_at + timedelta(microseconds=1)),
+                )
+                changed = True
+            if changed:
+                self.write_latest_state()
+        return changed
 
     def t3_remote_rows(self) -> list[RemoteRow]:
         """Shown rows for linked machines' T3 threads, which the poller follows."""

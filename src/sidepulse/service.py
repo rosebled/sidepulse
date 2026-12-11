@@ -110,6 +110,7 @@ class SidePulseService:
                 try:
                     # Rows also age out (Done, idle, stale) without a new event.
                     self.sessions.apply_settings(load_settings())
+                    self.sessions.poll_codex_approvals()
                     self.sessions.mirror()
                 except Exception as exc:
                     print(f"sidepulse service: session update failed: {exc}", file=sys.stderr)

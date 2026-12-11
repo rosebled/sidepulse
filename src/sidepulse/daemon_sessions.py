@@ -211,6 +211,10 @@ class DaemonSessions:
         if status is not None and is_local_t3_settle_candidate(status):
             poller.wake()
 
+    def poll_codex_approvals(self) -> None:
+        if self.monitor.resolve_codex_approvals():
+            self.changed()
+
     def hidden_folder(self, folder: str | None) -> bool:
         """Whether rows in ``folder`` are hidden (temp folders, by the setting)."""
         from .origin import is_temp_path
