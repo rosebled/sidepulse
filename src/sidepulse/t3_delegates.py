@@ -33,6 +33,24 @@ T3_TITLE_RECHECK_SECONDS = 30.0
 T3_PLACEHOLDER_TITLES = frozenset({"", "new thread"})
 
 _THREAD_BY_ID = "SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ?"
+# A thread moved here from another machine starts with T3's "continue" message,
+# which names the thread it came from; that copy on the other machine stays,
+# finished and read-only.
+_MOVED_HERE_SOURCES = (
+    "SELECT json_extract(m.payload_json, '$.linkedSender.environmentId'),"
+    " json_extract(m.payload_json, '$.linkedSender.threadId')"
+    " FROM orchestration_v2_projection_threads t"
+    " JOIN orchestration_v2_projection_messages m ON m.message_id = t.thread_id || ':continue'"
+    " WHERE t.thread_id GLOB 'thread:import:*'"
+)
+# A thread moved from here to another machine is marked departed; its agent
+# session here is left behind.
+_MOVED_AWAY_SESSIONS = (
+    "SELECT json_extract(p.payload_json, '$.nativeThreadRef.nativeId')"
+    " FROM orchestration_v2_projection_threads t"
+    " JOIN orchestration_v2_projection_provider_threads p ON p.thread_id = t.thread_id"
+    " WHERE json_extract(t.payload_json, '$.handoff.state') IS 'departed'"
+)
 _PROJECT_TITLE = "SELECT title FROM projection_projects WHERE project_id = ? AND deleted_at IS NULL"
 _THREAD_BY_NATIVE_SESSION = (
     "SELECT t.payload_json FROM orchestration_v2_projection_provider_threads p"
@@ -63,6 +81,9 @@ class T3DelegateLookup:
         # Sessions T3 runs for its own jobs (naming a thread) keep their prompt
         # as their name, which is how SidePulse knows to hide them.
         self.internal_sessions: set[str] = set()
+        self.moved_checked_at: float | None = None
+        self.moved_here_sources: frozenset[tuple[str, str]] = frozenset()
+        self.moved_away_sessions: frozenset[str] = frozenset()
         self.payloads: dict[tuple[str | None, str | None], tuple[float, dict[str, Any] | None]] = {}
 
     def is_delegate(self, record: HookEvent) -> bool:
@@ -138,6 +159,43 @@ class T3DelegateLookup:
         else:
             self.titles[key] = (now, (title or None, project))
         return title or None, project
+
+    def is_moved_copy(self, status: Any, link_target: tuple[str, str] | None) -> bool:
+        """Whether a row is the copy left behind when its T3 thread moved machines.
+
+        ``link_target`` is the (environment, thread) of a linked machine's T3 row.
+        """
+        self._refresh_moved()
+        if link_target is not None:
+            return link_target in self.moved_here_sources
+        origin = status.origin
+        return (
+            bool(status.session_id)
+            and status.session_id in self.moved_away_sessions
+            and is_t3code_origin(origin)
+            and not is_relayed_origin(origin)
+        )
+
+    def _refresh_moved(self) -> None:
+        now = self.monotonic()
+        if self.moved_checked_at is not None and now - self.moved_checked_at < T3_TITLE_RECHECK_SECONDS:
+            return
+        self.moved_checked_at = now
+        if not self.state_db.exists():
+            return
+        try:
+            connection = sqlite3.connect(f"file:{self.state_db}?mode=ro", uri=True, timeout=0.5)
+            try:
+                here = connection.execute(_MOVED_HERE_SOURCES).fetchall()
+                away = connection.execute(_MOVED_AWAY_SESSIONS).fetchall()
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            return  # keep what was known
+        self.moved_here_sources = frozenset(
+            (env, thread) for env, thread in here if isinstance(env, str) and isinstance(thread, str)
+        )
+        self.moved_away_sessions = frozenset(row[0] for row in away if isinstance(row[0], str) and row[0])
 
     def _recent_payload(self, thread_id: str | None, session_id: str | None) -> dict[str, Any] | None:
         """``_thread_payload``, shared with the delegate check on the same record."""

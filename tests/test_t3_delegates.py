@@ -35,6 +35,7 @@ class T3DelegateLookupTests(unittest.TestCase):
             "CREATE TABLE orchestration_v2_projection_provider_threads"
             " (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, updated_at TEXT, payload_json TEXT);"
             "CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT);"
+            "CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT);"
         )
         self.clock = 0.0
         self.lookup = T3DelegateLookup(self.db, monotonic=lambda: self.clock)
@@ -87,6 +88,29 @@ class T3DelegateLookupTests(unittest.TestCase):
                               "raw": {**base.raw, "prompt": "Regenerate the title for an existing T3 Code thread"}})
         self.assertNotIn("sidepulse_title", with_t3_thread_title(prompt, self.lookup).raw)
         self.assertNotIn("sidepulse_title", with_t3_thread_title(base, self.lookup).raw)
+
+    def test_the_copy_a_moved_thread_leaves_behind_is_hidden(self) -> None:
+        from sidepulse.models import AgentMode, AgentStatus
+        self.add_thread("thread:import:abc", "ses_here", title="Raycast Widgets")
+        self.connection.execute(
+            "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?)",
+            ("thread:import:abc:continue", "thread:import:abc",
+             json.dumps({"linkedSender": {"environmentId": "mini", "threadId": "old-thread"}})))
+        self.add_thread("departed-thread", "ses_gone", title="Moved Away", handoff={"state": "departed"})
+        self.add_thread("staying", "ses_stay", title="Staying")
+        self.connection.commit()
+
+        def row(session_id, origin="Claude in T3 Code"):
+            return AgentStatus(provider="claude", agent_id=f"claude:session:{session_id}", display_name="x",
+                               mode=AgentMode.COMPLETED, updated_at=NOW, event_name="Stop",
+                               session_id=session_id, origin=origin)
+        self.assertTrue(self.lookup.is_moved_copy(row("old-thread"), ("mini", "old-thread")))
+        self.assertFalse(self.lookup.is_moved_copy(row("other"), ("mini", "other")))
+        self.assertFalse(self.lookup.is_moved_copy(row("old-thread"), ("pc", "old-thread")))
+        self.assertTrue(self.lookup.is_moved_copy(row("ses_gone"), None))
+        self.assertFalse(self.lookup.is_moved_copy(row("ses_stay"), None))
+        self.assertFalse(self.lookup.is_moved_copy(row("ses_here"), None))
+        self.assertFalse(self.lookup.is_moved_copy(row("ses_gone", origin="Claude Code"), None))
 
     def test_remote_and_local_delegates_are_hidden(self) -> None:
         self.add_thread("mcp:launch:remote", "ses_remote",

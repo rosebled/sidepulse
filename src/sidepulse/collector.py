@@ -673,11 +673,10 @@ class LiveAgentMonitor:
         for status in statuses:
             if status.event_name != T3_EVENT_NAME or status.mode == AgentMode.IDLE_READY:
                 continue
-            match = re.fullmatch(r"t3code://threads/([^/]+)/([^/]+)", valid_t3_link(status.t3_link) or "")
-            if match is None:
+            target = t3_remote_target(status)
+            if target is None:
                 continue
-            environment_id, thread_id = (urllib.parse.unquote(part) for part in match.groups())
-            rows.append(RemoteRow(environment_id, thread_id, status.provider))
+            rows.append(RemoteRow(*target, status.provider))
         return rows
 
     def t3_settle_candidates(self) -> list[LocalWaitingRow]:
@@ -784,6 +783,10 @@ class LiveAgentMonitor:
             )
         if self.hide_temp_sessions:
             statuses = tuple(status for status in statuses if not is_temp_path(status.cwd))
+        statuses = tuple(
+            status for status in statuses
+            if not self.t3_delegates.is_moved_copy(status, t3_remote_target(status))
+        )
         if only is not None:
             statuses = tuple(status for status in statuses if only(status))
         snapshot = snapshot_from_statuses(
@@ -1686,6 +1689,17 @@ def browser_wait_status(
     ):
         return status
     return replace(status, mode=AgentMode.WAITING_FOR_INPUT, message=CLAUDE_BROWSER_WAIT_MESSAGE)
+
+
+def t3_remote_target(status: AgentStatus) -> tuple[str, str] | None:
+    """The (environment, thread) of a linked machine's T3 row; None for other rows."""
+    if status.event_name != T3_EVENT_NAME:
+        return None
+    match = re.fullmatch(r"t3code://threads/([^/]+)/([^/]+)", valid_t3_link(status.t3_link) or "")
+    if match is None:
+        return None
+    environment_id, thread_id = (urllib.parse.unquote(part) for part in match.groups())
+    return environment_id, thread_id
 
 
 def with_t3_thread_title(record: HookEvent, lookup: T3DelegateLookup) -> HookEvent:
