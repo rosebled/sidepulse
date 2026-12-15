@@ -24,6 +24,12 @@ from .models import AgentMode, AgentStatus
 from .providers import parse_log_line
 from .settings import load_settings
 
+KEEP_AWAKE_WORKING_MODES = frozenset({
+    AgentMode.WORKING,
+    AgentMode.TOOL_RUNNING,
+    AgentMode.LONG_TASK_PROGRESS,
+})
+
 # Scopes of mirrored agent rows. ProgramState shows its own rows for OSC
 # programs and remote machines; these are already shown from the monitor.
 MIRROR_SCOPE_PREFIX = "agent-"
@@ -298,8 +304,14 @@ class DaemonSessions:
         """Aggregate mode of the agents running on this machine only.
 
         Remote work keeps going while this Mac sleeps, so it must not keep it awake.
+        It decides keep-awake, so any local agent still working wins over one
+        that outranks it on the strip (Waiting, Error): sleeping would stop it.
         """
-        return self.monitor.snapshot(only=runs_on_this_machine).aggregate.mode
+        snapshot = self.monitor.snapshot(only=runs_on_this_machine)
+        for row in snapshot.statuses:
+            if row.mode in KEEP_AWAKE_WORKING_MODES:
+                return row.mode
+        return snapshot.aggregate.mode
 
     def snapshot(self, include_stale: bool = False) -> MonitorSnapshot:
         snapshot = self.monitor.snapshot(include_stale=include_stale)

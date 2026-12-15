@@ -239,6 +239,24 @@ def test_local_mode_ignores_rows_relayed_from_other_computers():
     assert daemon.local_mode() == AgentMode.WORKING
 
 
+def test_local_mode_stays_working_while_another_local_session_waits():
+    # Waiting outranks Working on the strip, but sleeping would stop the agent
+    # that is still working, so keep-awake must see it.
+    daemon = sessions()
+    daemon.ingest_line('claude', {'hook_event_name': 'UserPromptSubmit', 'session_id': 'busy',
+                                  'cwd': '/tmp/project', 'prompt': 'build it'})
+    daemon.ingest_line('claude', stop_line('Done. Should I push it?', session='asking'))
+    assert daemon.snapshot().aggregate.mode == AgentMode.WAITING_FOR_INPUT
+    assert daemon.local_mode() == AgentMode.WORKING
+
+
+def test_local_mode_falls_back_to_the_aggregate_when_nothing_works():
+    daemon = sessions()
+    daemon.ingest_line('claude', stop_line('All done.', session='a'))
+    daemon.ingest_line('claude', stop_line('Done. Should I push it?', session='b'))
+    assert daemon.local_mode() == AgentMode.WAITING_FOR_INPUT
+
+
 def test_a_t3_row_finishing_wakes_the_t3_poller_for_a_settle_check():
     class Poller:
         wakes = 0
