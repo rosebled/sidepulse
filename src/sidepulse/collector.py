@@ -1969,7 +1969,7 @@ def mode_for_event(record: HookEvent) -> AgentMode | None:
         return AgentMode.WORKING
     if event in {"PreToolUse"}:
         if codex_question_tool(record) or (
-            record.provider == "junie" and record.tool_name == "AskUserQuestion"
+            record.provider in {"claude", "junie"} and record.tool_name == "AskUserQuestion"
         ):
             return AgentMode.WAITING_FOR_INPUT
         return AgentMode.TOOL_RUNNING
@@ -2266,6 +2266,8 @@ def status_for_snapshot(
         status.mode == AgentMode.WAITING_FOR_INPUT
         and status.event_name == "PermissionRequest"
         and status.provider not in PERMISSION_REQUEST_ALWAYS_PROMPTS
+        # A question always waits on the user; its PreToolUse already showed Ask.
+        and not (status.provider in {"claude", "junie"} and status.tool_name == "AskUserQuestion")
         and PERMISSION_PROMPT_SETTLE_SECONDS >= 0
         and status.age_seconds(now) < PERMISSION_PROMPT_SETTLE_SECONDS
     ):
