@@ -120,3 +120,13 @@ def program_client():
         finally:
             client.close()
     return connect
+
+
+@pytest.fixture(autouse=True)
+def never_sleep_the_test_machine(monkeypatch):
+    """`pmset sleepnow` is real: no test may put the developer's Mac to sleep."""
+    from unittest.mock import Mock
+    from sidepulse import daemon_runtime
+    request = Mock(name='run_pmset_sleepnow')
+    monkeypatch.setattr(daemon_runtime, 'run_pmset_sleepnow', request)
+    return request
