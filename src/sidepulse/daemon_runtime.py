@@ -106,18 +106,34 @@ def closed_lid_system_sleep_should_request(
     external_display_active: bool | None,
     was_requested: bool,
     is_requested: bool,
+    was_system_disabled: bool = True,
+    is_system_disabled: bool = False,
 ) -> bool:
     """Sleep a closed Mac when SidePulse stops asking it to stay awake.
 
     macOS starts clamshell sleep on the lid-close event. That event has
-    already passed while agents worked, so nothing else would sleep the Mac.
+    already passed while SidePulse's disablesleep override was armed, so
+    nothing else would sleep the Mac. Only when SidePulse itself held that
+    override and has just lifted it: without it macOS's own lid-close sleep
+    was never blocked, and a closed Mac still awake is kept so on purpose.
     """
     return (
         was_requested
         and not is_requested
+        and was_system_disabled
+        and not is_system_disabled
         and lid_closed is True
         and external_display_active is False
     )
+
+
+def lid_confirmed_closed() -> bool:
+    """A fresh lid read; the cached state can be a poll old (or stale after a
+    failed read), and sleeping an open Mac is far worse than a missed sleep."""
+    try:
+        return read_lid_closed() is True
+    except Exception:
+        return False
 
 
 def sleep_prevention_battery_safeguard(
@@ -553,6 +569,7 @@ class DaemonRuntime:
             and battery_snapshot is not None
             and battery_snapshot.is_plugged
         )
+        was_system_disabled = self.closed_lid_awake.system_disable_active()
         self.closed_lid_awake.set_use_system_disable(
             sleep_helper_installed() and not clamshell_eligible
         )
@@ -569,7 +586,9 @@ class DaemonRuntime:
             external_display_active=external_display_active,
             was_requested=was_requested,
             is_requested=self.closed_lid_awake.last_requested,
-        ):
+            was_system_disabled=was_system_disabled,
+            is_system_disabled=self.closed_lid_awake.system_disable_active(),
+        ) and lid_confirmed_closed():
             try:
                 run_pmset_sleepnow()
                 log_runtime("closed_lid_sleep=requested")

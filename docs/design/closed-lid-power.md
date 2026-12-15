@@ -39,6 +39,9 @@ this Mac sleeps, so they never hold it awake.
   took over), so a Mac that wakes later with the lid closed is not put back to
   sleep by SidePulse. It is never sent with the lid open, or when an external
   display is active or unknown.
+  It is also only sent when SidePulse itself armed the `disablesleep` override
+  and has just lifted it (without the sleep helper macOS's own lid-close sleep
+  was never blocked), and only after a fresh lid read confirms it is closed.
 
 `pmset displaysleepnow` is intentionally used only when no external display is
 active: it is a global display-sleep request and cannot target only the

@@ -446,6 +446,15 @@ def test_sleep_switch_is_applied_by_runtime_not_socket_threads(background):
     assert b.runtime.keep_awake.process_running()
 
 
+@pytest.fixture
+def sleep_helper(background, monkeypatch):
+    """The sudoers sleep helper is installed; its disablesleep calls are faked."""
+    monkeypatch.setattr('sidepulse.daemon_runtime.sleep_helper_installed', lambda: True)
+    setter = Mock(name='sleep_disabled_setter')
+    background.runtime.closed_lid_awake.sleep_disabled_setter = setter
+    return setter
+
+
 def closed_lid_after_agents(b, *, external_display=False, lid_closed=True):
     """Agents work with the lid closed, then wait for the user past the grace period."""
     b.settings.return_value = AgentMonitorSettings(sleep_prevention_policy=SLEEP_PREVENTION_AGENTS)
@@ -467,7 +476,7 @@ def closed_lid_after_agents(b, *, external_display=False, lid_closed=True):
         yield 'later'
 
 
-def test_closed_lid_mac_is_put_to_sleep_once_agents_stop_needing_it(background, never_sleep_the_test_machine):
+def test_closed_lid_mac_is_put_to_sleep_once_agents_stop_needing_it(background, sleep_helper, never_sleep_the_test_machine):
     b, sleepnow = background, never_sleep_the_test_machine
     calls = {phase: sleepnow.call_count for phase in closed_lid_after_agents(b)}
     # macOS only sleeps on the lid-close event; that event passed while agents
@@ -476,7 +485,7 @@ def test_closed_lid_mac_is_put_to_sleep_once_agents_stop_needing_it(background, 
     assert not b.runtime.keep_awake.process_running()
 
 
-def test_open_lid_mac_is_never_put_to_sleep_when_agents_stop(background, never_sleep_the_test_machine):
+def test_open_lid_mac_is_never_put_to_sleep_when_agents_stop(background, sleep_helper, never_sleep_the_test_machine):
     b, sleepnow = background, never_sleep_the_test_machine
     for _phase in closed_lid_after_agents(b, lid_closed=False):
         pass
@@ -485,7 +494,7 @@ def test_open_lid_mac_is_never_put_to_sleep_when_agents_stop(background, never_s
 
 @pytest.mark.parametrize('external_display', [True, None])
 def test_closed_lid_mac_with_external_or_unknown_display_is_not_put_to_sleep(
-        background, never_sleep_the_test_machine, external_display):
+        background, sleep_helper, never_sleep_the_test_machine, external_display):
     b, sleepnow = background, never_sleep_the_test_machine
     for _phase in closed_lid_after_agents(b, external_display=external_display):
         pass
@@ -493,7 +502,7 @@ def test_closed_lid_mac_with_external_or_unknown_display_is_not_put_to_sleep(
 
 
 def test_closed_lid_mac_is_put_to_sleep_when_low_battery_ends_sleep_prevention(
-        background, never_sleep_the_test_machine):
+        background, sleep_helper, never_sleep_the_test_machine):
     b, sleepnow = background, never_sleep_the_test_machine
     b.settings.return_value = AgentMonitorSettings(sleep_prevention_policy=SLEEP_PREVENTION_AGENTS)
     b.lid.return_value = True
@@ -507,7 +516,7 @@ def test_closed_lid_mac_is_put_to_sleep_when_low_battery_ends_sleep_prevention(
 
 
 def test_failed_sleep_request_is_logged_and_does_not_stop_the_daemon(
-        background, never_sleep_the_test_machine, capsys):
+        background, sleep_helper, never_sleep_the_test_machine, capsys):
     b, sleepnow = background, never_sleep_the_test_machine
     sleepnow.side_effect = RuntimeError('pmset sleepnow failed (denied)')
     for _phase in closed_lid_after_agents(b):
@@ -531,7 +540,7 @@ def test_system_sleep_request_uses_the_supported_pmset_command():
         run_pmset_sleepnow(runner=failing)
 
 
-def test_closing_the_lid_during_the_grace_sleeps_the_mac_once(background, never_sleep_the_test_machine):
+def test_closing_the_lid_during_the_grace_sleeps_the_mac_once(background, sleep_helper, never_sleep_the_test_machine):
     # Fork: closing the lid with every agent finished ends the grace at once.
     # The lid-close event came while disablesleep was still set, so macOS
     # won't start clamshell sleep by itself; SidePulse asks for it.
@@ -550,3 +559,48 @@ def test_closing_the_lid_during_the_grace_sleeps_the_mac_once(background, never_
     b.tick(104)
     assert not b.runtime.keep_awake.process_running()
     sleepnow.assert_called_once()
+
+
+def test_no_sleep_request_without_the_sleep_helper(background, never_sleep_the_test_machine):
+    # Without the helper SidePulse never set disablesleep, so macOS's own
+    # lid-close sleep was never blocked: a closed Mac still awake is held so
+    # by something else, on purpose.
+    b, sleepnow = background, never_sleep_the_test_machine
+    for _phase in closed_lid_after_agents(b):
+        pass
+    sleepnow.assert_not_called()
+
+
+def test_no_sleep_request_when_lifting_disablesleep_fails(background, sleep_helper, never_sleep_the_test_machine):
+    b, sleepnow = background, never_sleep_the_test_machine
+    def setter(enabled):
+        if not enabled:
+            raise RuntimeError('sudo: a password is required')
+    sleep_helper.side_effect = setter
+    for _phase in closed_lid_after_agents(b):
+        pass
+    sleepnow.assert_not_called()
+
+
+def test_no_sleep_request_when_the_lid_opened_since_the_last_poll(background, sleep_helper, never_sleep_the_test_machine):
+    # The daemon syncs keep-awake before it reads the lid each poll, so the
+    # cached state can still say closed; a fresh read must confirm it.
+    b, sleepnow = background, never_sleep_the_test_machine
+    phases = closed_lid_after_agents(b)
+    assert next(phases) == 'working'
+    assert next(phases) == 'grace'
+    assert b.runtime.last_lid_closed is True
+    b.lid.return_value = False
+    for _phase in phases:
+        pass
+    sleepnow.assert_not_called()
+
+
+def test_no_sleep_request_when_the_lid_read_fails(background, sleep_helper, never_sleep_the_test_machine):
+    b, sleepnow = background, never_sleep_the_test_machine
+    phases = closed_lid_after_agents(b)
+    next(phases), next(phases)
+    b.lid.side_effect = OSError('ioreg failed')
+    for _phase in phases:
+        pass
+    sleepnow.assert_not_called()
