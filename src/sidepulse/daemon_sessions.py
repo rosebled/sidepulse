@@ -89,7 +89,8 @@ def mirrored_update(status: AgentStatus, source_name: str, scope: str | None = N
     app = "claude-code" if status.provider == "claude" else status.provider
     body: dict[str, object] = {"state": state, "app": app[:32]}
     if state == "blocked":
-        body["kind"] = "permission" if "permission" in status.event_name.lower() else "question"
+        question = status.tool_name == "AskUserQuestion"
+        body["kind"] = "permission" if "permission" in status.event_name.lower() and not question else "question"
     context = {
         "provider": status.provider,
         "session_id": status.session_id,
@@ -311,6 +312,9 @@ class DaemonSessions:
         for row in snapshot.statuses:
             if row.mode in KEEP_AWAKE_WORKING_MODES:
                 return row.mode
+            if row.mid_turn_error:
+                # A failed tool mid-turn: the agent carries on (shown as Working).
+                return AgentMode.WORKING
         return snapshot.aggregate.mode
 
     def snapshot(self, include_stale: bool = False) -> MonitorSnapshot:

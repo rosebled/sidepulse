@@ -250,6 +250,14 @@ def test_local_mode_stays_working_while_another_local_session_waits():
     assert daemon.local_mode() == AgentMode.WORKING
 
 
+def test_local_mode_counts_a_mid_turn_tool_failure_as_working():
+    daemon = sessions()
+    daemon.ingest_line('claude', {'hook_event_name': 'PostToolUseFailure', 'session_id': 'f1',
+                                  'cwd': '/tmp/project', 'tool_name': 'Bash', 'error': 'exit 1'})
+    assert daemon.snapshot().statuses[0].mid_turn_error
+    assert daemon.local_mode() == AgentMode.WORKING
+
+
 def test_local_mode_falls_back_to_the_aggregate_when_nothing_works():
     daemon = sessions()
     daemon.ingest_line('claude', stop_line('All done.', session='a'))

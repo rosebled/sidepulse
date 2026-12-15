@@ -22,7 +22,7 @@ def test_recorded_question_with_parallel_subagent():
     # The fork feeds hooks to the daemon's monitor (not hook_report), which keeps
     # a subagent on its own row, so its tools can't clear the parent's question.
     from sidepulse.collector import LiveAgentMonitor
-    from sidepulse.daemon_sessions import DaemonSessions
+    from sidepulse.daemon_sessions import DaemonSessions, mirrored_update
 
     daemon = DaemonSessions(ProgramState(publisher='mac'),
                             monitor=LiveAgentMonitor(recover_on_init=False), start_t3=False)
@@ -43,10 +43,16 @@ def test_recorded_question_with_parallel_subagent():
             payload('PostToolUseFailure', 'Bash', agent_id='background'),
             payload('SubagentStop', agent_id='background'),
             question('PostToolUse', agent_id='background'),
+            # A tool the parent itself started in parallel keeps reporting.
+            payload('PreToolUse', 'Bash'), payload('PostToolUse', 'Bash'),
         ]:
             daemon.ingest_line('claude', {'cwd': '/tmp/project', **row})
             # PermissionRequest must not flash Working inside the Codex settle window.
             assert parent_mode() == AgentMode.WAITING_FOR_INPUT, row
+            parent = next(r for r in daemon.snapshot().statuses
+                          if r.agent_id == 'claude:session:question-session')
+            # Phones and the relay see a question, not a permission prompt.
+            assert mirrored_update(parent, 'mac')['status']['kind'] == 'question', row
         daemon.ingest_line('claude', {'cwd': '/tmp/project', **question('PostToolUse')})
         assert parent_mode() == AgentMode.WORKING
     finally:

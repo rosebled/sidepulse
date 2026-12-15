@@ -2476,6 +2476,20 @@ def should_ignore_status_transition(
         and (record is None or explicit_mode_for_record(record) is None)
     ):
         return True
+    # Claude's AskUserQuestion waits on the user while tools it started in
+    # parallel in the same session keep reporting; they (and the permission
+    # Notification that names the question) must not clear the wait.
+    if (
+        previous is not None
+        and previous.mode == AgentMode.WAITING_FOR_INPUT
+        and previous.provider in {"claude", "junie"}
+        and previous.tool_name == "AskUserQuestion"
+        and current.tool_name != "AskUserQuestion"
+        and current.event_name not in {"UserPromptSubmit", "Stop", "SubagentStop", "Interrupt", "SessionEnd", "SessionStart"}
+        and current.mode != AgentMode.BLOCKED_ERROR
+        and (record is None or explicit_mode_for_record(record) is None)
+    ):
+        return True
     # Claude sends an idle "waiting for your input" Notification about a minute
     # after a turn ends; it must not flip a finished turn, or one still running
     # background work, to Ask.
