@@ -66,7 +66,7 @@ CLAUDE_TRANSCRIPT_MAX_FILES = 24
 CLAUDE_TRANSCRIPT_MAX_LINES = 500
 TRANSCRIPT_FILE_LIST_CACHE_SECONDS = 5.0
 CLAUDE_TRANSCRIPT_MTIME_HEARTBEAT_SKEW_SECONDS = 30.0
-CLAUDE_INTERRUPT_MARKER = "[Request interrupted by user"
+CLAUDE_INTERRUPT_MARKERS = frozenset({"[Request interrupted by user]", "[Request interrupted by user for tool use]"})
 # Hook events log whole seconds, transcript rows milliseconds, so a transcript
 # row written just before a hook can sort just after it.
 HOOK_TIMESTAMP_SLACK_SECONDS = 1.0
@@ -712,6 +712,7 @@ class LiveAgentMonitor:
                     ),
                     waiting=is_local_t3_question_wait(status),
                     background=is_local_t3_background_wait(status),
+                    superseded=_superseded_t3_session(status, self.sessions_by_t3_thread),
                 )
                 for status in self.statuses_by_key.values()
                 if (is_local_t3_settle_candidate(status) or is_local_t3_background_wait(status))
@@ -1500,7 +1501,7 @@ def claude_transcript_event(
             return None
         if prompt.strip().startswith("<task-notification>"):
             return None
-        if prompt.strip().startswith(CLAUDE_INTERRUPT_MARKER):
+        if prompt.strip() in CLAUDE_INTERRUPT_MARKERS:
             # Claude writes this marker when a turn is cancelled; it is not a
             # prompt, and no hook reports the interrupt.
             return HookEvent(
@@ -1722,6 +1723,13 @@ def t3_remote_target(status: AgentStatus) -> tuple[str, str] | None:
     if status.event_name != T3_EVENT_NAME:
         return None
     return t3_link_target(status.t3_link)
+
+
+def _superseded_t3_session(status: AgentStatus, sessions_by_t3_thread: Mapping[str, str]) -> bool:
+    """Whether T3 restarted this row's thread in a newer agent session."""
+    target = t3_link_target(status.t3_link)
+    newest = sessions_by_t3_thread.get(f"{status.provider}:{target[1]}") if target else None
+    return newest is not None and bool(status.session_id) and newest != status.session_id
 
 
 def t3_link_target(link: str | None) -> tuple[str, str] | None:

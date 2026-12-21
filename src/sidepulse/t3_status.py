@@ -560,6 +560,9 @@ class LocalWaitingRow:
     # A Done row shown as Working while T3 waits on the thread's delegated
     # tasks (``waiting`` is False).
     background: bool = False
+    # T3 restarted the thread in a newer session: settling still clears this
+    # row, but the thread's background waits belong to the newer one.
+    superseded: bool = False
 
 
 # Runs read per settled thread: enough to see past the unstarted runs that
@@ -1070,7 +1073,12 @@ class T3StatusPoller:
         and those rows back as Done once it stops; True while one waits."""
         if self.on_local_background is None:
             return False
-        rows = [row for row in rows if row.t3_thread_id and not row.waiting]
+        # The thread's waits belong to its newest session; a row it replaced
+        # mid-wait goes back to Done, where settling can clear it.
+        for row in rows:
+            if row.superseded and row.background:
+                self.on_local_background(row, False)
+        rows = [row for row in rows if row.t3_thread_id and not row.waiting and not row.superseded]
         if not rows:
             return False
         try:

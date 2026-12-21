@@ -9686,6 +9686,38 @@ class AgentMonitorTests(unittest.TestCase):
             self.assertEqual([status.event_name for status in statuses], ["Interrupt"])
             self.assertEqual(statuses[0].mode, AgentMode.IDLE_READY)
 
+    def test_claude_prompt_quoting_the_interrupt_marker_is_a_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session_id = "0f1b6c6e-7f50-45f8-b352-9af3fff4bba9"
+            start = datetime.now(timezone.utc) - timedelta(seconds=30)
+            path = root / f"{session_id}.jsonl"
+            path.write_text(
+                "\n".join(
+                    json.dumps(
+                        {
+                            "timestamp": (start + timedelta(seconds=offset)).isoformat(),
+                            "type": "user",
+                            "sessionId": session_id,
+                            "cwd": "/tmp/project",
+                            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+                        }
+                    )
+                    for offset, text in ((0, "Fix it"), (5, "[Request interrupted by user] keeps showing as Working"))
+                )
+                + "\n"
+            )
+
+            monitor = AgentMonitor(
+                sources=(SourceSpec("claude-transcripts", root),),
+                stale_after_seconds=3600,
+            )
+            snapshot = monitor.snapshot()
+
+            statuses = [*snapshot.statuses, *snapshot.stale_statuses]
+            self.assertEqual([status.event_name for status in statuses], ["UserPromptSubmit"])
+            self.assertEqual(statuses[0].mode, AgentMode.WORKING)
+
     def test_final_question_maps_to_waiting_for_input(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "codex.jsonl"

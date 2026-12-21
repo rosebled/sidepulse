@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 
-from sidepulse import t3_status
+from sidepulse import origin, t3_status
 from sidepulse.collector import T3_BACKGROUND_EVENT_NAME, T3_SETTLED_EVENT_NAME, LiveAgentMonitor
 from sidepulse.models import AgentMode, HookEvent
 from sidepulse.t3_status import LocalWaitingRow, settled_run_matches
@@ -14,6 +15,19 @@ STOP = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=2)
 OPENCODE_THREAD = "39ddb903-e905-4793-af8e-5cd82718a244"
 CODEX_THREAD = "779f53ec-3461-4533-ac04-1bce659205ab"
 OTHER_CODEX_THREAD = "02fc90f4-58e3-4a29-8991-222a41e7cb8c"
+
+
+# Rows take their T3 link from this Mac's environment id; pin it so the tests
+# do not depend on ~/.t3 existing.
+_environment_patch = patch.object(origin, "t3_environment_id", return_value="env-local")
+
+
+def setUpModule() -> None:
+    _environment_patch.start()
+
+
+def tearDownModule() -> None:
+    _environment_patch.stop()
 
 
 def iso(moment: datetime) -> str:
@@ -459,6 +473,34 @@ class BackgroundWaitTests(unittest.TestCase):
         self.poller.poll_once()
         self.assertEqual(self.status().mode, AgentMode.COMPLETED)
         self.assertFalse(self.monitor.t3_settle_candidates()[0].background)
+
+    def test_session_the_thread_replaced_stays_done(self) -> None:
+        # T3 restarted Claude in sess-1 after an interrupt; the old session
+        # ended for good and must not show as Working beside it.
+        old_end = STOP - timedelta(minutes=8)
+        self.monitor.ingest_record(hook("claude", "UserPromptSubmit", "old", at=old_end - timedelta(seconds=8),
+                                        thread_id=CLAUDE_THREAD, prompt="Can we do the thing"))
+        self.monitor.ingest_record(hook("claude", "SessionEnd", "old", at=old_end, thread_id=CLAUDE_THREAD))
+        done_turn(self.monitor, "claude", "sess-1", thread_id=CLAUDE_THREAD)
+        self.client.unsettled = [waiting_on_delegates(CLAUDE_THREAD)]
+        self.poller.poll_once()
+        self.assertEqual(self.status().mode, AgentMode.LONG_TASK_PROGRESS)
+        old = self.monitor.statuses_by_key["claude:session:old"]
+        self.assertEqual((old.mode, old.event_name), (AgentMode.COMPLETED, "SessionEnd"))
+
+    def test_row_replaced_mid_wait_goes_back_to_done_and_settles(self) -> None:
+        self.client.unsettled = [waiting_on_delegates(CLAUDE_THREAD)]
+        self.poller.poll_once()
+        self.assertEqual(self.status().mode, AgentMode.LONG_TASK_PROGRESS)
+        now = datetime.now(timezone.utc)
+        self.monitor.ingest_record(hook("claude", "UserPromptSubmit", "new", at=now, thread_id=CLAUDE_THREAD,
+                                        prompt="go on"))
+        self.monitor.ingest_record(hook("claude", "Stop", "new", at=now + timedelta(seconds=1),
+                                        thread_id=CLAUDE_THREAD, last_assistant_message="Done."))
+        self.client.unsettled = [waiting_on_delegates(CLAUDE_THREAD, status="completed", tasks=False)]
+        self.poller.poll_once()
+        self.assertEqual(self.status().mode, AgentMode.COMPLETED)
+        self.assertTrue(self.monitor.t3_settle_candidates()[0].superseded)
 
     def test_waiting_on_the_user_or_finished_leaves_done_alone(self) -> None:
         for thread in (waiting_on_delegates(CLAUDE_THREAD, tasks=False),
