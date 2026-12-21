@@ -233,8 +233,10 @@ class DaemonSessions:
         status = self.monitor.statuses_by_key.get(row.agent_id)
         apply = lambda: self.monitor.settle_waiting_session(row, settled_at)  # noqa: E731
         # A hidden row settles quietly: no Settled animation for a row not shown.
+        # That includes a session the thread replaced, which the menu hides.
         hidden = status is not None and (
             self.hidden_folder(status.cwd) or self.monitor.t3_delegates.is_moved_copy(status, None)
+            or getattr(row, "superseded", False)
         )
         settled = apply() if hidden else self.settled(apply)
         if settled:

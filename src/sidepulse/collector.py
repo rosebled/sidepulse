@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import collections
 import json
 import os
 import re
@@ -538,6 +539,9 @@ class LiveAgentMonitor:
         self.metadata_by_status: dict[str, StatusMetadata] = {}
         self.pending_permissions_by_key: dict[str, dict[str, None]] = {}
         self.sessions_by_t3_thread: dict[str, str] = {}
+        # Each thread's newest session as the saved rows show it, for use
+        # until hooks (live or replayed) say which session is newest.
+        self._saved_t3_sessions: dict[str, str] = {}
         # T3 subagents on this Mac are the parent's work, not rows of their own.
         self.t3_delegates = T3DelegateLookup()
         # The local agent process each row's hooks ran under: (pid, start time).
@@ -712,7 +716,7 @@ class LiveAgentMonitor:
                     ),
                     waiting=is_local_t3_question_wait(status),
                     background=is_local_t3_background_wait(status),
-                    superseded=_superseded_t3_session(status, self.sessions_by_t3_thread),
+                    superseded=_superseded_t3_session(status, self.t3_newest_sessions()),
                 )
                 for status in self.statuses_by_key.values()
                 if (is_local_t3_settle_candidate(status) or is_local_t3_background_wait(status))
@@ -793,7 +797,7 @@ class LiveAgentMonitor:
                 # T3 restarted the thread in a newer session, which has its own
                 # row; the one it replaced is shown only while it still runs.
                 if status_counts_active(status)
-                or not _superseded_t3_session(status, self.sessions_by_t3_thread)
+                or not _superseded_t3_session(status, self.t3_newest_sessions())
             )
         if self.hide_temp_sessions:
             statuses = tuple(status for status in statuses if not is_temp_path(status.cwd))
@@ -919,6 +923,19 @@ class LiveAgentMonitor:
                 continue
             loaded[status.agent_id] = status
         self.statuses_by_key.update(loaded)
+        newest: dict[str, AgentStatus] = {}
+        for status in loaded.values():
+            target = t3_link_target(status.t3_link)
+            if target is None or not status.session_id or status.session_id == target[1]:
+                continue
+            key = f"{status.provider}:{target[1]}"
+            if key not in newest or status.updated_at > newest[key].updated_at:
+                newest[key] = status
+        self._saved_t3_sessions = {key: status.session_id for key, status in newest.items()}
+
+    def t3_newest_sessions(self) -> Mapping[str, str]:
+        """Each T3 thread's newest agent session, by ``provider:thread``."""
+        return collections.ChainMap(self.sessions_by_t3_thread, self._saved_t3_sessions)
 
     def reconcile_recovery_sources(self) -> None:
         """Merge events missed while the live event socket was unavailable."""

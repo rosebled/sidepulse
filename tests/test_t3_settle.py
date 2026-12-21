@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 
 from sidepulse import origin, t3_status
 from sidepulse.collector import T3_BACKGROUND_EVENT_NAME, T3_SETTLED_EVENT_NAME, LiveAgentMonitor
+from sidepulse.daemon_sessions import DaemonSessions
 from sidepulse.models import AgentMode, HookEvent
+from sidepulse.program_status import ProgramState
 from sidepulse.t3_status import LocalWaitingRow, settled_run_matches
 
 STOP = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=2)
@@ -243,6 +247,39 @@ class SettleTests(unittest.TestCase):
         self.assertEqual(shown(), ["claude:session:old"])
         done_turn(self.monitor, "claude", "new", thread_id=thread)
         self.assertEqual(shown(), ["claude:session:new"])
+
+    def _restarted_thread(self, monitor: LiveAgentMonitor) -> str:
+        thread = "4bd81456-4ac4-4d86-a5e5-b3eb8643e383"
+        old_end = STOP - timedelta(minutes=8)
+        monitor.ingest_record(hook("claude", "UserPromptSubmit", "old", at=old_end - timedelta(seconds=8),
+                                   thread_id=thread, prompt="Can we do the thing"))
+        monitor.ingest_record(hook("claude", "Stop", "old", at=old_end, thread_id=thread,
+                                   last_assistant_message="Done."))
+        done_turn(monitor, "claude", "new", thread_id=thread)
+        return thread
+
+    def test_menu_keeps_one_row_after_a_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            latest = Path(tmp) / "latest.json"
+            first = LiveAgentMonitor(latest_state_path=latest, recover_on_init=False)
+            self._restarted_thread(first)
+            first.write_latest_state()
+            second = LiveAgentMonitor(latest_state_path=latest, recover_on_init=False)
+            second.completed_visible_seconds = 10 ** 9
+            shown = [s.agent_id for s in second.snapshot(include_stale=True).statuses
+                     if s.agent_id.startswith("claude:session:")]
+            self.assertEqual(shown, ["claude:session:new"])
+
+    def test_replaced_session_settles_without_the_settled_animation(self) -> None:
+        self._restarted_thread(self.monitor)
+        animations = []
+        daemon = DaemonSessions(ProgramState(publisher="mac"), monitor=self.monitor, start_t3=False,
+                                on_settled=lambda apply: animations.append(1) or apply())
+        row = next(row for row in self.monitor.t3_settle_candidates() if row.agent_id == "claude:session:old")
+        self.assertTrue(row.superseded)
+        daemon.settle(row, STOP + timedelta(seconds=6))
+        self.assertEqual(self.mode("claude:session:old"), AgentMode.IDLE_READY)
+        self.assertEqual(animations, [])
 
     def test_codex_row_matches_its_thread_by_run_timing(self) -> None:
         question_turn(self.monitor, "codex", "01a1b9d2-db41")
