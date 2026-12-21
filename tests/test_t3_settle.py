@@ -230,6 +230,20 @@ class SettleTests(unittest.TestCase):
         self.assertEqual(self.mode("claude:session:old"), AgentMode.IDLE_READY)
         self.assertEqual(self.mode("claude:session:new"), AgentMode.IDLE_READY)
 
+    def test_menu_shows_one_row_for_a_thread_t3_restarted(self) -> None:
+        thread = "4bd81456-4ac4-4d86-a5e5-b3eb8643e383"
+        self.monitor.completed_visible_seconds = 10 ** 9
+        old_end = STOP - timedelta(minutes=8)
+        self.monitor.ingest_record(hook("claude", "UserPromptSubmit", "old", at=old_end - timedelta(seconds=8),
+                                        thread_id=thread, prompt="Can we do the thing"))
+        self.monitor.ingest_record(hook("claude", "Stop", "old", at=old_end, thread_id=thread,
+                                        last_assistant_message="Done."))
+        shown = lambda: sorted(s.agent_id for s in self.monitor.snapshot(include_stale=True).statuses  # noqa: E731
+                               if s.agent_id.startswith("claude:session:"))
+        self.assertEqual(shown(), ["claude:session:old"])
+        done_turn(self.monitor, "claude", "new", thread_id=thread)
+        self.assertEqual(shown(), ["claude:session:new"])
+
     def test_codex_row_matches_its_thread_by_run_timing(self) -> None:
         question_turn(self.monitor, "codex", "01a1b9d2-db41")
         settled_at = STOP + timedelta(seconds=60)

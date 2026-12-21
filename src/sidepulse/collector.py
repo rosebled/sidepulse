@@ -790,6 +790,10 @@ class LiveAgentMonitor:
             statuses = tuple(
                 browser_wait_status(status, self.browser_waits.get(status.agent_id), now)
                 for status in self.statuses_by_key.values()
+                # T3 restarted the thread in a newer session, which has its own
+                # row; the one it replaced is shown only while it still runs.
+                if status_counts_active(status)
+                or not _superseded_t3_session(status, self.sessions_by_t3_thread)
             )
         if self.hide_temp_sessions:
             statuses = tuple(status for status in statuses if not is_temp_path(status.cwd))
