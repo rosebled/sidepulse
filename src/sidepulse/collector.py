@@ -66,6 +66,10 @@ CLAUDE_TRANSCRIPT_MAX_FILES = 24
 CLAUDE_TRANSCRIPT_MAX_LINES = 500
 TRANSCRIPT_FILE_LIST_CACHE_SECONDS = 5.0
 CLAUDE_TRANSCRIPT_MTIME_HEARTBEAT_SKEW_SECONDS = 30.0
+CLAUDE_INTERRUPT_MARKER = "[Request interrupted by user"
+# Hook events log whole seconds, transcript rows milliseconds, so a transcript
+# row written just before a hook can sort just after it.
+HOOK_TIMESTAMP_SLACK_SECONDS = 1.0
 CODEX_SESSION_INDEX_MAX_LINES = 5000
 COMPLETED_VISIBLE_SECONDS = DEFAULT_COMPLETED_VISIBLE_SECONDS
 IDLE_VISIBLE_SECONDS = 0.0
@@ -700,7 +704,12 @@ class LiveAgentMonitor:
                     agent_id=status.agent_id,
                     provider=status.provider,
                     updated_at=status.updated_at,
-                    t3_thread_id=threads_by_session.get(status.session_id or ""),
+                    # The row's own link first: a thread that restarted its
+                    # agent maps only its newest session, not earlier ones.
+                    t3_thread_id=(
+                        (t3_link_target(status.t3_link) or (None, None))[1]
+                        or threads_by_session.get(status.session_id or "")
+                    ),
                     waiting=is_local_t3_question_wait(status),
                     background=is_local_t3_background_wait(status),
                 )
@@ -1491,6 +1500,23 @@ def claude_transcript_event(
             return None
         if prompt.strip().startswith("<task-notification>"):
             return None
+        if prompt.strip().startswith(CLAUDE_INTERRUPT_MARKER):
+            # Claude writes this marker when a turn is cancelled; it is not a
+            # prompt, and no hook reports the interrupt.
+            return HookEvent(
+                provider="claude",
+                logged_at=timestamp,
+                event_name="Interrupt",
+                raw={
+                    "hook_event_name": "Interrupt",
+                    "session_id": session_id,
+                    "cwd": cwd,
+                    "transcript_path": str(path),
+                    "source": CLAUDE_TRANSCRIPT_PROVIDER,
+                },
+                session_id=session_id,
+                cwd=cwd,
+            )
         return HookEvent(
             provider="claude",
             logged_at=timestamp,
@@ -1695,7 +1721,12 @@ def t3_remote_target(status: AgentStatus) -> tuple[str, str] | None:
     """The (environment, thread) of a linked machine's T3 row; None for other rows."""
     if status.event_name != T3_EVENT_NAME:
         return None
-    match = re.fullmatch(r"t3code://threads/([^/]+)/([^/]+)", valid_t3_link(status.t3_link) or "")
+    return t3_link_target(status.t3_link)
+
+
+def t3_link_target(link: str | None) -> tuple[str, str] | None:
+    """The (environment, thread) a T3 thread link names."""
+    match = re.fullmatch(r"t3code://threads/([^/]+)/([^/]+)", valid_t3_link(link) or "")
     if match is None:
         return None
     environment_id, thread_id = (urllib.parse.unquote(part) for part in match.groups())
@@ -2463,6 +2494,16 @@ def should_ignore_status_transition(
     *,
     record: HookEvent | None = None,
 ) -> bool:
+    # A session the agent's own hook ended is over; a transcript row from the
+    # same second (such as Claude's interrupt marker) must not revive it.
+    if (
+        previous is not None
+        and previous.event_name == "SessionEnd"
+        and record is not None
+        and record.raw.get("source") in {CLAUDE_TRANSCRIPT_PROVIDER, CODEX_TRANSCRIPT_PROVIDER}
+        and (current.updated_at - previous.updated_at).total_seconds() < HOOK_TIMESTAMP_SLACK_SECONDS
+    ):
+        return True
     # Codex keeps running ordinary tools after it queues a question; those must
     # not clear the pending question wait.
     if (

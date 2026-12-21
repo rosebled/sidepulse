@@ -9602,6 +9602,90 @@ class AgentMonitorTests(unittest.TestCase):
             self.assertEqual(snapshot.statuses, ())
             self.assertEqual(snapshot.stale_statuses[0].mode, AgentMode.COMPLETED)
 
+    def test_claude_transcript_interrupt_marker_does_not_revive_ended_session(self) -> None:
+        # T3 cancels a turn: the hook logs SessionEnd in whole seconds, then
+        # the transcript's "[Request interrupted by user]" row lands ms later.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session_id = "55501ed8-7f50-45f8-b352-9af3fff4bba9"
+            ended = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=30)
+            hooks = root / "claude.jsonl"
+            hooks.write_text(
+                "\n".join(
+                    json.dumps(
+                        {
+                            "logged_at": (ended + timedelta(seconds=offset)).isoformat(),
+                            "hook_event_name": event,
+                            "session_id": session_id,
+                            "cwd": "/tmp/project",
+                            **({"prompt": "Can we do the thing"} if event == "UserPromptSubmit" else {}),
+                        }
+                    )
+                    for offset, event in ((-8, "SessionStart"), (-8, "UserPromptSubmit"), (0, "SessionEnd"))
+                )
+                + "\n"
+            )
+            transcripts = root / "projects"
+            transcripts.mkdir()
+            path = transcripts / f"{session_id}.jsonl"
+            path.write_text(
+                "\n".join(
+                    json.dumps(
+                        {
+                            "timestamp": (ended + timedelta(seconds=offset)).isoformat(),
+                            "type": "user",
+                            "sessionId": session_id,
+                            "cwd": "/tmp/project",
+                            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+                        }
+                    )
+                    for offset, text in ((-8, "Can we do the thing"), (0.464, "[Request interrupted by user]"))
+                )
+                + "\n"
+            )
+
+            monitor = AgentMonitor(
+                sources=(SourceSpec("claude", hooks), SourceSpec("claude-transcripts", transcripts)),
+                stale_after_seconds=3600,
+            )
+            snapshot = monitor.snapshot()
+
+            statuses = [*snapshot.statuses, *snapshot.stale_statuses]
+            self.assertEqual([status.mode for status in statuses], [AgentMode.COMPLETED])
+            self.assertEqual(statuses[0].event_name, "SessionEnd")
+
+    def test_claude_transcript_interrupt_marker_ends_turn(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session_id = "0f1b6c6e-7f50-45f8-b352-9af3fff4bba9"
+            start = datetime.now(timezone.utc) - timedelta(seconds=30)
+            path = root / f"{session_id}.jsonl"
+            path.write_text(
+                "\n".join(
+                    json.dumps(
+                        {
+                            "timestamp": (start + timedelta(seconds=offset)).isoformat(),
+                            "type": "user",
+                            "sessionId": session_id,
+                            "cwd": "/tmp/project",
+                            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+                        }
+                    )
+                    for offset, text in ((0, "Fix it"), (5, "[Request interrupted by user for tool use]"))
+                )
+                + "\n"
+            )
+
+            monitor = AgentMonitor(
+                sources=(SourceSpec("claude-transcripts", root),),
+                stale_after_seconds=3600,
+            )
+            snapshot = monitor.snapshot()
+
+            statuses = [*snapshot.statuses, *snapshot.stale_statuses]
+            self.assertEqual([status.event_name for status in statuses], ["Interrupt"])
+            self.assertEqual(statuses[0].mode, AgentMode.IDLE_READY)
+
     def test_final_question_maps_to_waiting_for_input(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "codex.jsonl"

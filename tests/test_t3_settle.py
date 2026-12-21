@@ -195,6 +195,27 @@ class SettleTests(unittest.TestCase):
         self.poller.poll_once()
         self.assertFalse(self.poller.any_active)
 
+    def test_claude_session_the_thread_replaced_still_settles(self) -> None:
+        # T3 interrupted a turn and restarted Claude in a new session on the
+        # same thread; both sessions' Done rows clear when the thread settles.
+        thread = "4bd81456-4ac4-4d86-a5e5-b3eb8643e383"
+        old_end = STOP - timedelta(minutes=8)
+        self.monitor.ingest_record(hook("claude", "UserPromptSubmit", "old", at=old_end - timedelta(seconds=8),
+                                        thread_id=thread, prompt="Can we do the thing"))
+        self.monitor.ingest_record(hook("claude", "SessionEnd", "old", at=old_end, thread_id=thread))
+        done_turn(self.monitor, "claude", "new", thread_id=thread)
+        self.assertEqual(
+            sorted(row.t3_thread_id for row in self.monitor.t3_settle_candidates()), [thread, thread],
+        )
+
+        self.client.details[thread] = detail(
+            thread, completed=STOP + timedelta(milliseconds=30), settled_at=STOP + timedelta(seconds=6),
+            provider="claudeAgent",
+        )
+        self.poller.poll_once()
+        self.assertEqual(self.mode("claude:session:old"), AgentMode.IDLE_READY)
+        self.assertEqual(self.mode("claude:session:new"), AgentMode.IDLE_READY)
+
     def test_codex_row_matches_its_thread_by_run_timing(self) -> None:
         question_turn(self.monitor, "codex", "01a1b9d2-db41")
         settled_at = STOP + timedelta(seconds=60)
