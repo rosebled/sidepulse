@@ -8,7 +8,9 @@ signals.
 
 | <img src="https://raw.githubusercontent.com/inteliwear/sidepulse/main/media/sidepulse-pro.jpg" alt="SidePulse Pro glowing pink in a MacBook Pro SD card slot" width="400"> | <img src="https://raw.githubusercontent.com/inteliwear/sidepulse/main/media/sidepulse-dot.jpg" alt="SidePulse Dot glowing green in a MacBook USB-C port" width="400"> |
 |:---:|:---:|
-| **SidePulse Pro** — eight-LED SD card device for MacBook Pro. | **SidePulse Dot** — tiny two-LED USB-C device. |
+| **SidePulse Pro** — eight-LED SD card device for MacBook Pro. | **SidePulse Dot** — tiny two-LED USB-C device. [Get the iPhone app][ios-app] |
+
+[ios-app]: https://apps.apple.com/app/sidepulse-dot/id6783052325
 
 Agent status, at a glance:
 
@@ -155,13 +157,13 @@ sidepulse setup
 
 ### Firmware
 
-Show the firmware version of connected SidePulse devices:
+Run this command to see the installed firmware and each Dot's hardware revision.
 
 ```sh
 sidepulse firmware version
 ```
 
-Upgrade a connected device to the latest published firmware for its model:
+Upgrade a connected device to the latest compatible firmware.
 
 ```sh
 sidepulse firmware upgrade
@@ -179,8 +181,11 @@ sidepulse firmware upgrade --all --dry-run
 sidepulse firmware upgrade --all
 ```
 
-Each device gets the release for its model. If an upgrade fails, the command
-reports the device, continues with the others, and exits with a failure status.
+**Dot rev2 and rev5 require different firmware**, even when the version numbers
+match. The CLI checks each Dot's revision over USB or from its device status.
+If the revision can't be verified or there's no compatible release, the CLI
+leaves that Dot unchanged. With `--all`, it reports failures, continues with
+the other devices, and exits with a failure status if any update failed.
 
 After copying firmware to a Pro's drive, the command (and **Upgrade** in the
 menu bar) waits for the card to apply it, then unmounts and remounts the drive
@@ -197,9 +202,9 @@ sidepulse firmware upgrade --version 1.1.0
 sidepulse firmware upgrade --file firmware/v1.1.0/sidepulse-pro-1.1.0-ota.zip
 ```
 
-Use the ZIP for your model from the [firmware downloads](firmware/README.md).
-Local ZIPs work offline. The CLI rejects packages for the wrong model and older
-versions, and skips a version that is already installed.
+Use the ZIP for your model and revision from the [firmware downloads](firmware/README.md).
+Local ZIPs work offline. The CLI rejects packages for the wrong model or
+revision and older versions, and skips a version that is already installed.
 
 On macOS, a Pro with firmware 1.1 or newer can receive an update through its
 `setup.html` control channel when the drive is mounted read-only. To require
@@ -444,6 +449,8 @@ sector and updates its directory size, preserving its FAT allocation.
 
 ### Link an iPhone or Android phone
 
+On iPhone, install [SidePulse Dot from the App Store][ios-app] before pairing.
+
 Both apps can scan the QR code from `sidepulse link`, or you can paste the
 complete push token shown by the app. Android tokens use
 `fcm_<registration-token>_<32-character-sender-key>`. Keep the entire token,
@@ -555,6 +562,35 @@ either computer with:
 sidepulse service status
 ```
 
+### Claude Code plugin (cloud sessions)
+
+Claude Code sessions that run in the cloud don't read the hooks `sidepulse setup`
+installs on your computer. The plugin reports those sessions through the same
+relay, and needs nothing installed in the cloud environment except `python3`.
+
+1. Run `sidepulse link` on the computer with your SidePulse and copy the code
+   it prints.
+2. Add the plugin and paste the code when asked for the **SidePulse link code**:
+   - Cloud sessions: add the `inteliwear/sidepulse` marketplace at
+     [claude.ai/customize/plugins](https://claude.ai/customize/plugins), then
+     start a new session.
+   - Another computer or VM:
+
+     ```sh
+     /plugin install sidepulse --marketplace inteliwear/sidepulse
+     ```
+
+3. If the cloud environment limits network access, add `bridge.sidepulse.io`
+   to its allowed domains.
+
+The plugin stays quiet on a computer where the SidePulse background service is
+running, so local sessions aren't reported twice. It reports the main session's
+state (working, waiting for you, done); subagents and tool-level detail come
+only from the installed hooks. Each run appends a line to `report.log` in the
+plugin's data directory (`~/.claude/plugins/data/`), which never contains the
+code. Without the plugin options dialog, set `SIDEPULSE_LINK_CODE` in the
+environment instead.
+
 ## Third-party program status
 
 Report application state with OSC 7501-compatible JSON fields:
@@ -610,6 +646,21 @@ until it reconnects. Use Herdr to open those sessions.
 
 Use `herdr plugin log list --plugin sidepulse.status` to check plugin errors.
 Use `sidepulse setup herdr --uninstall` to remove it.
+
+### ChatGPT cloud conversations
+
+Conversations that run on OpenAI's servers never fire local Codex hooks. While
+the ChatGPT desktop app is running, the SidePulse service reads the app's local
+thread catalog (`~/.codex/sqlite/codex.db`, read-only) every few seconds and
+shows a cloud conversation as working while its turn is streaming and as
+completed when it finishes. A finished conversation clears once you read it in
+the app. These sessions appear as Codex sessions with the origin **ChatGPT
+Cloud**. No setup or network access is needed.
+
+The catalog carries no question or approval state, so a cloud conversation
+that is waiting for you shows as working or completed, never as Ask. Nothing is
+reported while the desktop app is closed, and conversations that were already
+unread when the service started are not shown.
 
 ## Battery LEDs
 
@@ -1010,8 +1061,9 @@ row to open that agent using the remembered choice for that provider. Use the
 session's Open Options row to choose and remember another opener, such as the
 provider app, Terminal resume, or Claude Code in VS Code.
 
-Open a connected device under **Devices** to see its firmware version. The app
-checks published releases for that model in the background and offers
+Open a connected device under **Devices** to see its firmware version and,
+for a Dot, its detected hardware revision. The app checks for compatible
+releases in the background and offers
 **Upgrade to VERSION…** when newer firmware is available. The update is
 downloaded and verified before transfer. Keep the device connected for at least
 10 seconds after transfer, then reconnect it to confirm the installed version.

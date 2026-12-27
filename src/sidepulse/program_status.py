@@ -37,6 +37,10 @@ MODES = {'idle': AgentMode.IDLE_READY, 'working': AgentMode.WORKING,
          'error': AgentMode.BLOCKED_ERROR}
 
 
+def hook_scope(provider: str, identity: str) -> str:
+    return provider + '-' + hashlib.sha256(identity.encode()).hexdigest()[:32]
+
+
 class StatusError(ValueError):
     pass
 
