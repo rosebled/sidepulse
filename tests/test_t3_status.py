@@ -852,6 +852,27 @@ class HttpTests(unittest.TestCase):
             self.assertIsNone(t3_status.approve_with_pairing_code("http://t3", {}, "PAIR-1"))
         with unittest.mock.patch.object(t3_status, "_post_json", return_value={"unexpected": True}):
             self.assertIsNone(t3_status.approve_with_pairing_code("http://t3", {}, "PAIR-1"))
+        with unittest.mock.patch.object(t3_status, "_post_json", return_value={"redirectTo": "http://[::1"}):
+            self.assertIsNone(t3_status.approve_with_pairing_code("http://t3", {}, "PAIR-1"))
+
+    def test_automatic_approval_with_another_state_is_rejected(self) -> None:
+        def answer(url, data, **kwargs):
+            if url.endswith("/oauth/mcp/decision"):
+                return {"redirectTo": data["authorization"]["redirect_uri"] + "?code=code-1&state=other"}
+            return {"client_id": "client-1"}
+
+        with (unittest.mock.patch.object(t3_status, "_post_json", side_effect=answer),
+              unittest.mock.patch.object(t3_status, "create_pairing_code", return_value="PAIR-1")):
+            with self.assertRaises(t3_status.T3Error):
+                t3_status.connect_t3(origin="http://t3", make_pairing_code=True,
+                                     open_url=lambda url: self.fail("no browser"))
+
+    def test_unreachable_t3_makes_no_code(self) -> None:
+        with (unittest.mock.patch.object(t3_status, "_post_json", side_effect=t3_status.T3Error("down")),
+              unittest.mock.patch.object(t3_status, "create_pairing_code") as create):
+            with self.assertRaises(t3_status.T3Error):
+                t3_status.connect_t3(origin="http://t3", make_pairing_code=True)
+        create.assert_not_called()
 
     def test_connect_rejects_a_denied_approval(self) -> None:
         def deny(url: str) -> None:

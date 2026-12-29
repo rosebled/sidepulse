@@ -209,7 +209,10 @@ def approve_with_pairing_code(origin: str, authorization: dict[str, str], code: 
     redirect = answer.get("redirectTo") if isinstance(answer, dict) else None
     if not isinstance(redirect, str):
         return None
-    query = urllib.parse.parse_qs(urllib.parse.urlparse(redirect).query)
+    try:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(redirect).query)
+    except ValueError:
+        return None
     result = {key: values[0] for key, values in query.items() if values}
     return result if "code" in result else None
 
@@ -310,7 +313,6 @@ def connect_t3(
     origin = origin or t3_server_origin()
     if origin is None:
         raise T3Error("T3 Code is not running. Open it and try again.")
-    pairing_code = create_pairing_code() if make_pairing_code else None
     resource = f"{origin}/mcp"
     result: dict[str, str] = {}
 
@@ -368,6 +370,8 @@ def connect_t3(
             "code_challenge_method": "S256",
             "resource": resource,
         }
+        # Only after registering: a stale runtime file must not make a code for nothing.
+        pairing_code = create_pairing_code() if make_pairing_code else None
         approved = pairing_code and approve_with_pairing_code(origin, authorization, pairing_code)
         if approved:
             result.update(approved)
