@@ -2854,10 +2854,12 @@ def session_short_id(session_id: str) -> str:
     """The 8 characters that name a session in its row.
 
     OpenCode ids start with ``ses_`` and a time-based prefix, so their first 8
-    characters are shared by sessions started close together.
+    characters are shared by sessions started close together. Rows without a
+    native id use a synthetic ``program:<sha256>`` id; drop that prefix too.
     """
-    if session_id.startswith("ses_"):
-        session_id = session_id[len("ses_"):]
+    for prefix in ("ses_", "program:"):
+        if session_id.startswith(prefix):
+            session_id = session_id[len(prefix):]
     return session_id[:8]
 
 

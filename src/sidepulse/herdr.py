@@ -163,7 +163,6 @@ def _agent_report(scope: str, agent: dict, *, explain: Callable[[str], dict]) ->
     report = {'v': 1, 'type': 'program_status', 'scope': scope, 'status': status, 'context': context}
     if _codex_update_prompt(agent, explain):
         status['state'] = 'idle'
-        report['_idle_resume'] = True
     return report
 
 

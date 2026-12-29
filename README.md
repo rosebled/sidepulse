@@ -576,7 +576,7 @@ same relay as a linked computer.
 2. In the cloud environment's settings, add this line to the setup script:
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/inteliwear/sidepulse/main/scripts/claude-hooks.sh | bash -s -- LINK_CODE
+   curl -fsSL https://raw.githubusercontent.com/rosebled/sidepulse/main/scripts/claude-hooks.sh | bash -s -- LINK_CODE
    ```
 
 3. Add `bridge.sidepulse.io` to the environment's allowed domains.
@@ -647,9 +647,8 @@ changes. Launch agents normally from their Herdr panes. Herdr, SidePulse
 agent hooks, and `sidepulse wrap` share one SidePulse session per pane. Direct
 agent hooks take precedence when both report the same agent.
 
-SidePulse keeps resumed idle sessions and panes first reported as idle out of
-the menu until they show activity. This includes local and remote Herdr panes.
-Use `sidepulse status --all` to see them while they're inactive.
+Herdr panes that are idle, including Codex sitting on its update screen, show
+in the menu as idle rows, not as waiting for input.
 
 Clicking a live local Herdr session selects its pane. If SidePulse can't bring
 the existing terminal forward, it attaches to the same pane in your preferred

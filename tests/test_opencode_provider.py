@@ -203,6 +203,12 @@ class OpenCodeStatusTests(unittest.TestCase):
             ["OpenCode session e2755954", "OpenCode session e2756065"],
         )
 
+    def test_synthetic_program_ids_get_distinct_short_ids(self) -> None:
+        from sidepulse.collector import session_short_id
+
+        self.assertEqual(session_short_id("program:" + "a" * 64), "aaaaaaaa")
+        self.assertEqual(session_short_id("program:" + "b" * 64), "bbbbbbbb")
+
     def test_an_interrupted_run_goes_idle(self) -> None:
         snapshot = self.snapshot([self.row("UserPromptSubmit"), self.row("Interrupt")])
         # Idle sessions leave the menu at once.

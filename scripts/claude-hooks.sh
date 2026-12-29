@@ -3,7 +3,7 @@
 # not installed, such as a Claude Code cloud environment. Put this in the
 # environment's setup script, with the code that `sidepulse link` prints:
 #
-#   curl -fsSL https://raw.githubusercontent.com/inteliwear/sidepulse/main/scripts/claude-hooks.sh | bash -s -- LINK_CODE
+#   curl -fsSL https://raw.githubusercontent.com/rosebled/sidepulse/main/scripts/claude-hooks.sh | bash -s -- LINK_CODE
 #
 # The environment must be allowed to reach bridge.sidepulse.io.
 #
@@ -12,7 +12,7 @@
 # exits 0 and only prints what went wrong.
 
 CODE=${1:-${SIDEPULSE_LINK_CODE:-}}
-BASE=${SIDEPULSE_RAW_BASE:-https://raw.githubusercontent.com/inteliwear/sidepulse/main}
+BASE=${SIDEPULSE_RAW_BASE:-https://raw.githubusercontent.com/rosebled/sidepulse/main}
 DIR=${SIDEPULSE_HOOK_DIR:-"$HOME/.claude/sidepulse"}
 SETTINGS=${CLAUDE_CONFIG_DIR:-"$HOME/.claude"}/settings.json
 

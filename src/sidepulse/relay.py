@@ -138,7 +138,7 @@ def relay_link_command(config: RelayConfig) -> str:
     return command
 
 
-CLAUDE_HOOKS_INSTALLER = "https://raw.githubusercontent.com/inteliwear/sidepulse/main/scripts/claude-hooks.sh"
+CLAUDE_HOOKS_INSTALLER = "https://raw.githubusercontent.com/rosebled/sidepulse/main/scripts/claude-hooks.sh"
 
 
 def claude_cloud_prompt(link_command: str) -> str:
