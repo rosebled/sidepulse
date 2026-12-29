@@ -219,8 +219,8 @@ from .t3_status import (
     T3Error,
     connect_t3,
     expiry_warning as t3_expiry_warning,
+    copy_to_clipboard,
     load_t3_credentials,
-    prepare_pairing_code,
     t3_installed,
 )
 from .service_launch import service_is_running, stop_service
@@ -760,7 +760,7 @@ class StatusBarController(NSObject):
         self.event_server = None
         # The daemon follows T3 Code; the menu only offers to connect it.
         self.t3_connecting = False
-        self.t3_pairing_copied = False
+        self.t3_browser_step = None
         self.daemon_recovery_thread = None
         self.status_item = None
         self.status_icon_renderer = None
@@ -1866,9 +1866,12 @@ class StatusBarController(NSObject):
 
     def t3_menu_action_title(self) -> str | None:
         if self.t3_connecting:
-            if getattr(self, "t3_pairing_copied", False):
+            browser = getattr(self, "t3_browser_step", None)
+            if browser == "paste":
                 return "Connecting T3 Code… (paste the copied code in your browser)"
-            return "Connecting T3 Code… (approve in your browser)"
+            if browser == "approve":
+                return "Connecting T3 Code… (approve in your browser)"
+            return "Connecting T3 Code…"
         if not t3_installed():
             return None
         state = self.t3_state()
@@ -1887,20 +1890,24 @@ class StatusBarController(NSObject):
         if self.t3_connecting:
             return
         self.t3_connecting = True
-        self.t3_pairing_copied = False
+        self.t3_browser_step = None
         self.schedule_event_refresh()
+
+        def on_browser(code: str | None) -> None:
+            # Approving without the browser failed; the page needs the user.
+            self.t3_browser_step = "paste" if code and copy_to_clipboard(code) else "approve"
+            log_status_bar(f"t3 connect needs the browser step={self.t3_browser_step}")
+            self.schedule_event_refresh()
 
         def run() -> None:
             try:
-                _code, self.t3_pairing_copied = prepare_pairing_code()
-                self.schedule_event_refresh()
-                connect_t3()
+                connect_t3(make_pairing_code=True, on_browser=on_browser)
                 log_status_bar("t3 connected")
             except T3Error as exc:
                 log_status_bar(f"t3 connect failed: {exc}")
             finally:
                 self.t3_connecting = False
-                self.t3_pairing_copied = False
+                self.t3_browser_step = None
                 try:
                     daemon_command({"type": "t3_reconnect"})
                 except Exception as exc:

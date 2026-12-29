@@ -190,16 +190,28 @@ def copy_to_clipboard(text: str, *, run: Callable[..., subprocess.CompletedProce
         return False
 
 
-def prepare_pairing_code() -> tuple[str | None, bool]:
-    """Make a pairing code for the approval page and copy it: (code, copied).
+def approve_with_pairing_code(origin: str, authorization: dict[str, str], code: str) -> dict[str, str] | None:
+    """Answer T3's approval page ourselves: read-only access, proved with a pairing code.
 
-    Skipped while T3 Code is closed: connecting fails then, and a fresh code
-    would only overwrite the clipboard.
+    This is the request the page sends when the user pastes a code and approves
+    (T3 links its own environments the same way). Returns the redirect's query,
+    or None when T3 refuses or answers in a shape this version can't read; the
+    caller then falls back to the browser.
     """
-    if t3_server_origin() is None:
-        return None, False
-    code = create_pairing_code()
-    return code, code is not None and copy_to_clipboard(code)
+    try:
+        answer = _post_json(
+            f"{origin}/oauth/mcp/decision",
+            {"authorization": authorization,
+             "decision": {"_tag": "pairing-code", "access": "read-only", "code": code}},
+        )
+    except T3Error:
+        return None
+    redirect = answer.get("redirectTo") if isinstance(answer, dict) else None
+    if not isinstance(redirect, str):
+        return None
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(redirect).query)
+    result = {key: values[0] for key, values in query.items() if values}
+    return result if "code" in result else None
 
 
 def expiry_warning(credentials: T3Credentials | None, now: float | None = None) -> str | None:
@@ -283,15 +295,22 @@ def connect_t3(
     open_url: Callable[[str], object] | None = None,
     timeout_seconds: float = T3_CONNECT_TIMEOUT_SECONDS,
     credentials_path: Path | None = None,
+    make_pairing_code: bool = False,
+    on_browser: Callable[[str | None], object] | None = None,
 ) -> T3Credentials:
     """Run T3's OAuth sign-in for a read-only SidePulse session and store it.
 
-    Opens T3's approval page; the user picks "Read only", pastes a pairing code
-    (``prepare_pairing_code`` puts one on the clipboard) and approves. The browser returns to a one-shot listener on 127.0.0.1.
+    With ``make_pairing_code``, SidePulse asks T3's CLI for a one-time
+    read-only code and approves the sign-in itself, with no browser. Otherwise,
+    or when that fails, it opens T3's approval page: the user picks "Read only",
+    pastes a pairing code and approves, and the browser returns to a one-shot
+    listener on 127.0.0.1. ``on_browser`` runs just before the page opens, with
+    the code SidePulse made (if any) so the caller can copy it.
     """
     origin = origin or t3_server_origin()
     if origin is None:
         raise T3Error("T3 Code is not running. Open it and try again.")
+    pairing_code = create_pairing_code() if make_pairing_code else None
     resource = f"{origin}/mcp"
     result: dict[str, str] = {}
 
@@ -340,26 +359,32 @@ def connect_t3(
             .decode()
         )
         state = secrets.token_urlsafe(16)
-        authorize_url = f"{origin}/oauth/mcp/authorize?" + urllib.parse.urlencode(
-            {
-                "response_type": "code",
-                "client_id": client_id,
-                "redirect_uri": redirect_uri,
-                "scope": T3_SCOPE,
-                "state": state,
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-                "resource": resource,
-            }
-        )
-        (open_url or _open_in_browser)(authorize_url)
-        timer = threading.Timer(timeout_seconds, server.shutdown)
-        timer.daemon = True
-        timer.start()
-        try:
-            server.serve_forever()
-        finally:
-            timer.cancel()
+        authorization = {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "resource": resource,
+        }
+        approved = pairing_code and approve_with_pairing_code(origin, authorization, pairing_code)
+        if approved:
+            result.update(approved)
+        else:
+            if on_browser is not None:
+                on_browser(pairing_code)
+            authorize_url = f"{origin}/oauth/mcp/authorize?" + urllib.parse.urlencode(
+                {**authorization, "scope": T3_SCOPE}
+            )
+            (open_url or _open_in_browser)(authorize_url)
+            timer = threading.Timer(timeout_seconds, server.shutdown)
+            timer.daemon = True
+            timer.start()
+            try:
+                server.serve_forever()
+            finally:
+                timer.cancel()
     finally:
         server.server_close()
 

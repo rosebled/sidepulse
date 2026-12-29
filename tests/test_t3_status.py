@@ -654,12 +654,9 @@ class PairingTests(unittest.TestCase):
     def test_no_code_is_made_while_t3_is_closed(self) -> None:
         with (unittest.mock.patch.object(t3_status, "t3_server_origin", return_value=None),
               unittest.mock.patch.object(t3_status, "create_pairing_code") as create):
-            self.assertEqual(t3_status.prepare_pairing_code(), (None, False))
+            with self.assertRaises(t3_status.T3Error):
+                t3_status.connect_t3(make_pairing_code=True)
         create.assert_not_called()
-        with (unittest.mock.patch.object(t3_status, "t3_server_origin", return_value="http://127.0.0.1:1"),
-              unittest.mock.patch.object(t3_status, "create_pairing_code", return_value="PAIR-1"),
-              unittest.mock.patch.object(t3_status, "copy_to_clipboard", return_value=False)):
-            self.assertEqual(t3_status.prepare_pairing_code(), ("PAIR-1", False))
 
     def test_cli_path_prefers_t3s_own_launcher(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -696,6 +693,8 @@ class FakeT3Server:
         self.expire_session_once = False
         self.token = "issued-token"
         self.last_authorize: dict[str, str] = {}
+        self.decisions: list[dict] = []
+        self.refuse_decisions = False
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -719,6 +718,18 @@ class FakeT3Server:
                     body = json.loads(raw)
                     assert body["client_name"] == "SidePulse"
                     return self._json(201, {"client_id": "client-1", "redirect_uris": body["redirect_uris"]})
+                if self.path == "/oauth/mcp/decision":
+                    body = json.loads(raw)
+                    outer.decisions.append(body)
+                    if outer.refuse_decisions:
+                        return self._json(400, {"reason": "pairing_rejected"})
+                    authorization = body["authorization"]
+                    assert body["decision"] == {"_tag": "pairing-code", "access": "read-only", "code": "PAIR-1"}
+                    assert authorization["client_id"] == "client-1"
+                    assert authorization["code_challenge_method"] == "S256"
+                    redirect = authorization["redirect_uri"] + "?" + urllib.parse.urlencode(
+                        {"code": "code-1", "state": authorization["state"]})
+                    return self._json(200, {"redirectTo": redirect})
                 if self.path == "/oauth/mcp/token":
                     form = dict(urllib.parse.parse_qsl(raw))
                     assert form["code"] == "code-1" and form["code_verifier"]
@@ -796,6 +807,51 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(credentials.token, "issued-token")
             self.assertEqual(t3_status.load_t3_credentials(path).token, "issued-token")
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_connect_approves_read_only_with_its_own_code_and_no_browser(self) -> None:
+        def no_browser(url: str) -> None:
+            self.fail("The browser must not open when T3 accepts the code")
+
+        with (tempfile.TemporaryDirectory() as tmp,
+              unittest.mock.patch.object(t3_status, "create_pairing_code", return_value="PAIR-1")):
+            path = Path(tmp) / "t3-code.json"
+            on_browser = unittest.mock.Mock()
+            credentials = t3_status.connect_t3(
+                origin=self.t3.origin, open_url=no_browser, timeout_seconds=10, credentials_path=path,
+                make_pairing_code=True, on_browser=on_browser,
+            )
+        self.assertEqual(credentials.token, "issued-token")
+        self.assertEqual(len(self.t3.decisions), 1)
+        on_browser.assert_not_called()
+
+    def test_refused_automatic_approval_falls_back_to_the_browser_with_the_code(self) -> None:
+        self.t3.refuse_decisions = True
+        opened = []
+
+        def approve(url: str) -> None:
+            opened.append(url)
+            query = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+            self.assertEqual(query["scope"], "orchestration:read")
+            callback = query["redirect_uri"] + "?" + urllib.parse.urlencode(
+                {"code": "code-1", "state": query["state"]})
+            threading.Thread(target=lambda: urllib.request.urlopen(callback, timeout=5).read(), daemon=True).start()
+
+        with (tempfile.TemporaryDirectory() as tmp,
+              unittest.mock.patch.object(t3_status, "create_pairing_code", return_value="PAIR-1")):
+            on_browser = unittest.mock.Mock()
+            credentials = t3_status.connect_t3(
+                origin=self.t3.origin, open_url=approve, timeout_seconds=10,
+                credentials_path=Path(tmp) / "t3-code.json", make_pairing_code=True, on_browser=on_browser,
+            )
+        self.assertEqual(credentials.token, "issued-token")
+        on_browser.assert_called_once_with("PAIR-1")
+        self.assertEqual(len(opened), 1)
+
+    def test_a_redirect_without_a_code_counts_as_refused(self) -> None:
+        with unittest.mock.patch.object(t3_status, "_post_json", return_value={"redirectTo": "http://x/cb?error=denied"}):
+            self.assertIsNone(t3_status.approve_with_pairing_code("http://t3", {}, "PAIR-1"))
+        with unittest.mock.patch.object(t3_status, "_post_json", return_value={"unexpected": True}):
+            self.assertIsNone(t3_status.approve_with_pairing_code("http://t3", {}, "PAIR-1"))
 
     def test_connect_rejects_a_denied_approval(self) -> None:
         def deny(url: str) -> None:

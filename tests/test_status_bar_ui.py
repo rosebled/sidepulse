@@ -568,13 +568,13 @@ class FirmwareMenuTests(StatusBarTestCase):
 
 
 class T3MenuActionTests(StatusBarTestCase):
-    def title(self, *, state="connected", seconds_left=None, connecting=False, copied=False):
+    def title(self, *, state="connected", seconds_left=None, connecting=False, browser=None):
         import time
         from sidepulse.t3_status import T3Credentials
 
         credentials = None if seconds_left is None else T3Credentials("t", time.time() + seconds_left)
         self.controller.t3_connecting = connecting
-        self.controller.t3_pairing_copied = copied
+        self.controller.t3_browser_step = browser
         try:
             with (patch.object(sb, "t3_installed", return_value=True),
                   patch.object(self.controller, "t3_state", return_value=state),
@@ -582,7 +582,7 @@ class T3MenuActionTests(StatusBarTestCase):
                 return self.controller.t3_menu_action_title()
         finally:
             self.controller.t3_connecting = False
-            self.controller.t3_pairing_copied = False
+            self.controller.t3_browser_step = None
 
     def test_offers_to_reconnect_before_the_sign_in_expires(self):
         day = 86400
@@ -607,9 +607,11 @@ class T3MenuActionTests(StatusBarTestCase):
         self.assertFalse(item.isEnabled())
 
     def test_connecting_title_says_when_the_code_was_copied(self):
-        self.assertEqual(self.title(connecting=True, copied=True),
+        self.assertEqual(self.title(connecting=True), "Connecting T3 Code…")
+        self.assertEqual(self.title(connecting=True, browser="paste"),
                          "Connecting T3 Code… (paste the copied code in your browser)")
-        self.assertEqual(self.title(connecting=True), "Connecting T3 Code… (approve in your browser)")
+        self.assertEqual(self.title(connecting=True, browser="approve"),
+                         "Connecting T3 Code… (approve in your browser)")
 
 
 class MenuBuildTests(StatusBarTestCase):
