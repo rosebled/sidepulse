@@ -92,6 +92,13 @@ class SettingsAccessTests(unittest.TestCase):
             server = UICommandServer(socket_path=path, on_open_settings=open_settings, on_open_menu=open_menu)
             try:
                 server.start()
+                # A malformed command must not stop the listener.
+                import socket
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.connect(str(path))
+                    client.sendall(b'{"command":[]}')
+                    client.shutdown(socket.SHUT_WR)
+                    client.recv(16)
                 self.assertTrue(request_status_menu(socket_path=path))
                 open_menu.assert_called_once_with()
                 open_settings.assert_not_called()

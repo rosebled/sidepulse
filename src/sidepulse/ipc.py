@@ -183,10 +183,13 @@ class UICommandServer:
 
         if not isinstance(message, dict):
             return
+        command = message.get("command")
+        if not isinstance(command, str):
+            return
         handler = {
             "open-settings": self.on_open_settings,
             "open-menu": self.on_open_menu,
-        }.get(message.get("command"))
+        }.get(command)
         if handler is not None:
             handler()
             try:

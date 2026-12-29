@@ -46,6 +46,13 @@ def test_profile_that_already_names_the_directory_is_left_alone(install, line):
     assert (install / ".zshrc").read_text() == line + "\n"
 
 
+def test_commented_out_path_line_does_not_count(install):
+    profile = install / ".zshrc"
+    profile.write_text('# export PATH="$HOME/.local/bin:$PATH"\n')
+    assert shell_path.ensure_command_on_path() == profile
+    assert profile.read_text().endswith('# Added by SidePulse setup\nexport PATH="$HOME/.local/bin:$PATH"\n')
+
+
 def test_nothing_changes_when_already_on_path_or_not_this_install(install, monkeypatch):
     monkeypatch.setenv("PATH", f"/usr/bin:{install / '.local/bin'}")
     assert shell_path.ensure_command_on_path() is None

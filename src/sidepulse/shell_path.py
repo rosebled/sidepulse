@@ -61,7 +61,8 @@ def ensure_command_on_path(*, dry_run: bool = False) -> Path | None:
         return None
     # A profile that already names the directory applies to new terminals;
     # setup may be running from an app or installer with a shorter PATH.
-    if any(form in existing for form in forms):
+    active = "\n".join(line for line in existing.splitlines() if not line.lstrip().startswith("#"))
+    if any(form in active for form in forms):
         return None
     if dry_run:
         return profile

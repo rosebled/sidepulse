@@ -120,6 +120,8 @@ def test_frozen_helper_install_preserves_binary_without_compiler(tmp_path, monke
     guard.compile_sd_eject_guard(source, destination)
     assert destination.read_bytes() == bundled.read_bytes()
     assert destination.stat().st_mode & 0o111
+    # System installs chown this stamp, so it must exist after a bundled copy.
+    assert guard.source_stamp_path(destination).is_file()
     assert not guard.binary_needs_compile(destination, source)
     bundled.write_bytes(b"new-signed-helper")
     assert guard.binary_needs_compile(destination, source)

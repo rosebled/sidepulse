@@ -603,6 +603,8 @@ def compile_sd_eject_guard(source_path: Path, binary_path: Path) -> None:
         shutil.copyfile(bundled, tmp_binary)
         tmp_binary.chmod(0o755)
         tmp_binary.replace(binary_path)
+        # System installs chown the stamp next to the binary, so write it here too.
+        source_stamp_path(binary_path).write_text(source_digest(source_path) + "\n")
         return
     subprocess.run(
         [
