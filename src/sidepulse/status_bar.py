@@ -220,12 +220,15 @@ from .t3_status import (
     connect_t3,
     expiry_warning as t3_expiry_warning,
     copy_to_clipboard,
+    delete_t3_credentials,
     load_t3_credentials,
+    settings_status_text as t3_settings_status_text,
     t3_installed,
 )
 from .service_launch import service_is_running, stop_service
 from .session_actions import (
     SESSION_OPEN_APP,
+    SESSION_OPEN_CHOICES,
     SESSION_OPEN_JETBRAINS,
     SESSION_OPEN_TERMINAL,
     SESSION_OPEN_VSCODE,
@@ -240,6 +243,7 @@ from .session_actions import (
 )
 from .visualizer_control import VisualizerControl
 from .settings import (
+    session_open_preference_key,
     VISUALIZER_COLOR_PRESETS,
     VISUALIZER_STYLES,
     ANIMATION_STATE_LID_CLOSED,
@@ -601,7 +605,7 @@ SIDEPULSE_NOTCH_FEATURE_ENABLED = True
 STATUS_BAR_MAX_LINES_PER_SOURCE = 500
 SETTINGS_WINDOW_WIDTH = 680
 SETTINGS_WINDOW_HEIGHT = 560
-SETTINGS_AGENTS_WINDOW_HEIGHT = SETTINGS_WINDOW_HEIGHT + 124
+SETTINGS_AGENTS_WINDOW_HEIGHT = SETTINGS_WINDOW_HEIGHT + 178
 SETTINGS_ANIMATIONS_WINDOW_WIDTH = 720
 SETTINGS_ANIMATIONS_WINDOW_HEIGHT = 528
 SETTINGS_TAB_Y = 44
@@ -918,6 +922,41 @@ class StatusBarController(NSObject):
                 coalesced_menu_statuses(menu_statuses(snapshot, self.settings)),
             )
         self.status_item.setMenu_(build_menu(snapshot, state, self))
+        if self.settings_window is not None:
+            self.refresh_t3_settings_status()
+
+    def refresh_t3_settings_status(self) -> None:
+        field = self.settings_fields.get("t3code_status")
+        if field is None:
+            return
+        info = getattr(self.monitor, "t3", None) or {}
+        linked = info.get("linked_environments")
+        set_field_value(field, t3_settings_status_text(
+            info.get("state"),
+            load_t3_credentials(),
+            linked_environments=linked if isinstance(linked, int) else None,
+            installed=t3_installed(),
+            connecting=self.t3_connecting,
+        ))
+
+    @objc.IBAction
+    def disconnectT3Code_(self, _sender):
+        if self.t3_connecting:
+            return
+        try:
+            removed = delete_t3_credentials()
+        except OSError as exc:
+            self.set_settings_message(f"Could not disconnect T3 Code: {exc}")
+            return
+        try:
+            daemon_command({"type": "t3_reconnect"})
+        except Exception as exc:
+            log_status_bar(f"t3 reconnect request failed: {exc}")
+        self.set_settings_message(
+            "Disconnected from T3 Code. To revoke the session itself, use T3 Code's Settings → Sharing & access."
+            if removed else "SidePulse was not connected to T3 Code."
+        )
+        self.schedule_event_refresh()
 
     def request_menu_refresh(self) -> None:
         """Rebuild the menu from any thread (e.g. after the playing-apps list changes)."""
@@ -2243,6 +2282,7 @@ class StatusBarController(NSObject):
             self.settings_fields.get("herdr_hook_status"),
             hook_status_text(detect_herdr_config()),
         )
+        self.refresh_t3_settings_status()
         set_field_value(
             self.settings_fields.get("settings_path"),
             f"Settings: {default_settings_path()}",
@@ -2299,7 +2339,7 @@ class StatusBarController(NSObject):
                 and self.selected_agent_animation_profile_id
                 not in AGENT_ANIMATION_BUILT_IN_PROFILE_IDS
             )
-        for provider in ("codex", "claude", "grok", "junie"):
+        for provider in ("codex", "claude", "grok", "junie", "t3code"):
             popup = self.settings_fields.get(f"{provider}_session_opener")
             if popup is not None:
                 refresh_provider_opener_popup(
@@ -2961,9 +3001,7 @@ class StatusBarController(NSObject):
                     )
                 return
         running_in_unknown_terminal = terminal is not None and terminal.app is None
-        requested_action = action or self.settings.session_open_action(
-            provider, status.origin
-        )
+        requested_action = action or session_open_preference(self.settings, status)
         target = (
             session_open_target(status, requested_action) if requested_action else None
         )
@@ -5315,6 +5353,11 @@ def build_settings_window(target: StatusBarController) -> NSWindow:
     )
     devin_status = add_hook_row("Devin", "installDevinHooks:", "uninstallDevinHooks:")
     herdr_status = add_hook_row("Herdr", "installHerdrPlugin:", "uninstallHerdrPlugin:")
+    # Read-only sign-in to T3's server, for threads on its linked machines.
+    t3code_status = add_hook_row(
+        "T3 Code", "connectT3Code:", "disconnectT3Code:",
+        install_title="Connect", uninstall_title="Disconnect",
+    )
     chatgpt_cloud_status = add_hook_row(
         "ChatGPT", "enableChatGptCloudMonitoring:", "disableChatGptCloudMonitoring:",
         install_title="Enable", uninstall_title="Disable",
@@ -5334,6 +5377,7 @@ def build_settings_window(target: StatusBarController) -> NSWindow:
     opener_rows = []
     for provider, title in (
         ("codex", "Codex"), ("claude", "Claude"), ("grok", "Grok"), ("junie", "Junie"),
+        ("t3code", "T3 Code"),
     ):
         add_label(agents_tab, title, label_x, y, label_width, 22)
         openers[provider] = add_provider_opener_popup(
@@ -5345,6 +5389,7 @@ def build_settings_window(target: StatusBarController) -> NSWindow:
     claude_opener = openers["claude"]
     grok_opener = openers["grok"]
     junie_opener = openers["junie"]
+    t3code_opener = openers["t3code"]
 
     # The terminal controls share the opener rows: the picker on the first, the
     # installed list across the next two, and Choose… on the fourth.
@@ -5639,12 +5684,14 @@ def build_settings_window(target: StatusBarController) -> NSWindow:
         "antigravity_hook_status": antigravity_status,
         "devin_hook_status": devin_status,
         "herdr_hook_status": herdr_status,
+        "t3code_status": t3code_status,
         "chatgpt_cloud_status": chatgpt_cloud_status,
         "debug_log_status": debug_log_status,
         "codex_session_opener": codex_opener,
         "claude_session_opener": claude_opener,
         "grok_session_opener": grok_opener,
         "junie_session_opener": junie_opener,
+        "t3code_session_opener": t3code_opener,
         "session_terminal": terminal_popup,
         "custom_terminal_path": custom_terminal_path,
         "recent_session_retention_hours": retention_hours,
@@ -6197,6 +6244,9 @@ def add_history_timeframe_popup(parent, x: int, y: int, target):
 
 
 def provider_open_actions(provider: str) -> tuple[str, ...]:
+    if provider == "t3code":
+        # "App" opens the thread in T3 Code; Terminal resumes the agent here.
+        return (SESSION_OPEN_APP, SESSION_OPEN_TERMINAL)
     if provider == "junie":
         return ("automatic", SESSION_OPEN_TERMINAL, SESSION_OPEN_JETBRAINS)
     if provider == "claude":
@@ -6219,7 +6269,7 @@ def provider_open_action_label(provider: str, action: str, settings=None) -> str
         return "Resume in Terminal"
     if action == SESSION_OPEN_JETBRAINS:
         return "JetBrains IDE"
-    return {"codex": "Codex", "claude": "Claude"}.get(provider, "App")
+    return {"codex": "Codex", "claude": "Claude", "t3code": "T3 Code"}.get(provider, "App")
 
 
 def refresh_provider_opener_popup(popup, provider: str, action: str, settings) -> None:
@@ -6748,7 +6798,7 @@ def build_session_options_menu(
     menu.addItem_(NSMenuItem.separatorItem())
 
     if getattr(target, "settings", None) is not None:
-        selected = target.settings.session_open_action(status.provider, status.origin)
+        selected = session_open_preference(target.settings, status)
     else:
         selected = None
     open_targets = available_session_open_targets(status)
@@ -7385,6 +7435,24 @@ def menu_origin_label(status: AgentStatus) -> str | None:
     if not status.origin:
         return None
     return status.origin
+
+
+def session_open_preference(settings, status: AgentStatus) -> str | None:
+    """The remembered opener for a row.
+
+    A choice saved for this agent in T3 Code wins, then the T3 Code default
+    from Session Opening, then the agent's own default.
+    """
+    if is_t3code_origin(status.origin):
+        saved = settings.session_open_preferences.get(
+            session_open_preference_key(status.provider.lower(), status.origin)
+        )
+        if saved in SESSION_OPEN_CHOICES:
+            return saved
+        t3_default = settings.session_open_action("t3code")
+        if t3_default is not None:
+            return t3_default
+    return settings.session_open_action(status.provider, status.origin)
 
 
 def primary_session_open_action(status: AgentStatus | object) -> str | None:

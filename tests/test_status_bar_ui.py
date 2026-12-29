@@ -996,11 +996,13 @@ class WindowBuildTests(StatusBarTestCase):
             "cursor_hook_status",
             "junie_hook_status",
             "devin_hook_status",
+            "t3code_status",
             "chatgpt_cloud_status",
             "codex_session_opener",
             "claude_session_opener",
             "grok_session_opener",
             "junie_session_opener",
+            "t3code_session_opener",
         )
         self.assertEqual(
             {
@@ -1010,6 +1012,49 @@ class WindowBuildTests(StatusBarTestCase):
             {130.0},
         )
         self.assert_controls_are_wired(window)
+
+    def test_agents_tab_fits_and_offers_t3_connect_and_disconnect(self):
+        window = sb.build_settings_window(self.controller)
+        tab_view = next(view for view in window.contentView().subviews() if hasattr(view, "numberOfTabViewItems"))
+        agents = tab_view.tabViewItemAtIndex_(tab_view.indexOfTabViewItemWithIdentifier_("agents")).view()
+        controls = [view for view in walk_views(agents) if view is not agents]
+        self.assertTrue(controls)
+        self.assertGreaterEqual(min(view.frame().origin.y for view in controls), 0)
+        actions = {str(view.action()): str(view.title()) for view in controls
+                   if isinstance(view, sb.NSButton) and view.action()}
+        self.assertEqual(actions.get("connectT3Code:"), "Connect")
+        self.assertEqual(actions.get("disconnectT3Code:"), "Disconnect")
+        opener = self.controller.settings_fields["t3code_session_opener"]
+        self.assertEqual([str(title) for title in opener.itemTitles()], ["T3 Code", "Resume in Terminal"])
+
+    def test_t3_status_counts_this_mac_and_linked_machines(self):
+        with (patch.object(self.controller.monitor, "t3", {"state": "connected", "linked_environments": 4}),
+              patch.object(sb, "t3_installed", return_value=True),
+              patch.object(sb, "load_t3_credentials", return_value=None)):
+            sb.build_settings_window(self.controller)
+            self.controller.refresh_t3_settings_status()
+        self.assertEqual(self.controller.settings_fields["t3code_status"].stringValue(), "Connected · 5 machines")
+
+    def test_disconnect_removes_the_sign_in_and_tells_the_daemon(self):
+        with (patch.object(sb, "delete_t3_credentials", return_value=True) as delete,
+              patch.object(sb, "daemon_command") as daemon,
+              patch.object(self.controller, "set_settings_message") as message):
+            self.controller.disconnectT3Code_(None)
+        delete.assert_called_once_with()
+        daemon.assert_called_once_with({"type": "t3_reconnect"})
+        self.assertIn("Disconnected from T3 Code", message.call_args.args[0])
+
+    def test_t3_rows_use_the_t3_default_unless_a_choice_was_saved_for_that_agent(self):
+        from sidepulse.settings import AgentMonitorSettings
+        t3_row = make_status(provider="codex", origin="Codex in T3 Code")
+        plain_row = make_status(provider="codex", origin="Codex CLI")
+        settings = AgentMonitorSettings().with_provider_session_open_action("codex", sb.SESSION_OPEN_TERMINAL)
+        self.assertEqual(sb.session_open_preference(settings, t3_row), sb.SESSION_OPEN_TERMINAL)
+        settings = settings.with_provider_session_open_action("t3code", sb.SESSION_OPEN_APP)
+        self.assertEqual(sb.session_open_preference(settings, t3_row), sb.SESSION_OPEN_APP)
+        self.assertEqual(sb.session_open_preference(settings, plain_row), sb.SESSION_OPEN_TERMINAL)
+        settings = settings.with_session_open_action("codex", sb.SESSION_OPEN_TERMINAL, t3_row.origin)
+        self.assertEqual(sb.session_open_preference(settings, t3_row), sb.SESSION_OPEN_TERMINAL)
 
     def test_advanced_settings_can_open_setup(self):
         window = sb.build_settings_window(self.controller)

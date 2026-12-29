@@ -667,6 +667,22 @@ class PairingTests(unittest.TestCase):
             with unittest.mock.patch.object(t3_status.shutil, "which", return_value="/elsewhere/t3"):
                 self.assertEqual(t3_status.t3_cli_path(Path(tmp)), launcher)
 
+    def test_settings_status_counts_this_mac_plus_linked_machines(self) -> None:
+        now = 1_000_000.0
+        fresh = t3_status.T3Credentials("t", now + 20 * 86400)
+        text = t3_status.settings_status_text("connected", fresh, linked_environments=4, now=now)
+        self.assertRegex(text, r"^Connected until \d{4}-\d{2}-\d{2} · 5 machines$")
+        self.assertTrue(t3_status.settings_status_text("connected", fresh, linked_environments=0, now=now)
+                        .endswith("· 1 machine"))
+        expiring = t3_status.T3Credentials("t", now + 2 * 86400)
+        self.assertTrue(t3_status.settings_status_text("connected", expiring, linked_environments=4, now=now)
+                        .endswith("· 5 machines · expires in 2 days"))
+        self.assertEqual(t3_status.settings_status_text("needs_reconnect", None), "Sign-in expired or revoked")
+        self.assertEqual(t3_status.settings_status_text("unavailable", fresh), "T3 Code isn't running")
+        self.assertEqual(t3_status.settings_status_text("disconnected", None), "Not connected")
+        self.assertEqual(t3_status.settings_status_text(None, None, installed=False), "T3 Code not found")
+        self.assertEqual(t3_status.settings_status_text("connected", fresh, connecting=True), "Connecting…")
+
     def test_expiry_warning_starts_three_days_out(self) -> None:
         now = 1_000_000.0
         day = 86400

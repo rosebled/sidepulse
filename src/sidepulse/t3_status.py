@@ -230,6 +230,39 @@ def expiry_warning(credentials: T3Credentials | None, now: float | None = None) 
     return f"expires in {days} day{'s' if days != 1 else ''}"
 
 
+def settings_status_text(
+    state: str | None,
+    credentials: T3Credentials | None,
+    *,
+    linked_environments: int | None = None,
+    installed: bool = True,
+    connecting: bool = False,
+    now: float | None = None,
+) -> str:
+    """The T3 Code row in Settings → Agents. Machines count this Mac plus every linked one."""
+    if not installed:
+        return "T3 Code not found"
+    if connecting:
+        return "Connecting…"
+    if state == STATE_CONNECTED:
+        parts = ["Connected"]
+        if credentials is not None and credentials.expires_at is not None:
+            parts[0] += f" until {datetime.fromtimestamp(credentials.expires_at):%Y-%m-%d}"
+        if linked_environments is not None:
+            machines = 1 + linked_environments
+            parts.append(f"{machines} machine{'s' if machines != 1 else ''}")
+        if warning := expiry_warning(credentials, now):
+            parts.append(warning)
+        return " · ".join(parts)
+    if state == STATE_NEEDS_RECONNECT:
+        return "Sign-in expired or revoked"
+    if state == STATE_UNAVAILABLE:
+        return "T3 Code isn't running"
+    if credentials is None:
+        return "Not connected"
+    return "Starting…"
+
+
 def default_t3_credentials_path() -> Path:
     return default_config_dir() / "t3-code.json"
 

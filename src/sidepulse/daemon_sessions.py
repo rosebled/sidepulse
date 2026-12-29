@@ -266,7 +266,8 @@ class DaemonSessions:
         poller = self.t3_poller
         if poller is None:
             return {}
-        return {"state": poller.state, "error": poller.last_error}
+        return {"state": poller.state, "error": poller.last_error,
+                "linked_environments": len(poller.environments)}
 
     def apply_settings(self, settings) -> None:
         self.monitor.stale_after_seconds = settings.idle_timeout_seconds
