@@ -567,6 +567,35 @@ class FirmwareMenuTests(StatusBarTestCase):
         self.controller.firmware_check_in_flight = False
 
 
+class T3MenuActionTests(StatusBarTestCase):
+    def title(self, *, state="connected", seconds_left=None, connecting=False, copied=False):
+        import time
+        from sidepulse.t3_status import T3Credentials
+
+        credentials = None if seconds_left is None else T3Credentials("t", time.time() + seconds_left)
+        self.controller.t3_connecting = connecting
+        self.controller.t3_pairing_copied = copied
+        try:
+            with (patch.object(sb, "t3_installed", return_value=True),
+                  patch.object(self.controller, "t3_state", return_value=state),
+                  patch.object(sb, "load_t3_credentials", return_value=credentials)):
+                return self.controller.t3_menu_action_title()
+        finally:
+            self.controller.t3_connecting = False
+            self.controller.t3_pairing_copied = False
+
+    def test_offers_to_reconnect_before_the_sign_in_expires(self):
+        day = 86400
+        self.assertIsNone(self.title(seconds_left=10 * day))
+        self.assertEqual(self.title(seconds_left=2.5 * day), "Reconnect T3 Code… (expires in 2 days)")
+        self.assertEqual(self.title(state=sb.T3_STATE_NEEDS_RECONNECT, seconds_left=-1), "Reconnect T3 Code…")
+
+    def test_connecting_title_says_when_the_code_was_copied(self):
+        self.assertEqual(self.title(connecting=True, copied=True),
+                         "Connecting T3 Code… (paste the copied code in your browser)")
+        self.assertEqual(self.title(connecting=True), "Connecting T3 Code… (approve in your browser)")
+
+
 class MenuBuildTests(StatusBarTestCase):
     """build_menu must produce a wired, clickable menu for any snapshot."""
 

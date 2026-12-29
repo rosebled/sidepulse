@@ -36,6 +36,8 @@ import http.server
 import json
 import os
 import secrets
+import shutil
+import subprocess
 import threading
 import time
 import urllib.error
@@ -56,6 +58,11 @@ T3_CLIENT_NAME = "SidePulse"
 T3_MCP_PROTOCOL_VERSION = "2025-06-18"
 T3_REQUEST_TIMEOUT_SECONDS = 10.0
 T3_CONNECT_TIMEOUT_SECONDS = 15 * 60.0
+# A pairing code SidePulse makes for itself only has to last until the user pastes it.
+T3_PAIRING_TTL = "5m"
+T3_PAIRING_TIMEOUT_SECONDS = 30.0
+# Offer to reconnect this long before the 30-day sign-in runs out.
+T3_EXPIRY_WARNING_SECONDS = 3 * 24 * 60 * 60.0
 
 T3_ACTIVE_POLL_SECONDS = 3.0
 T3_IDLE_POLL_SECONDS = 15.0
@@ -133,6 +140,68 @@ def t3_installed(home: Path | None = None) -> bool:
     return ((home or t3_home()) / "userdata").is_dir()
 
 
+def t3_cli_path(home: Path | None = None) -> Path | None:
+    """T3's own CLI launcher. LaunchAgents lack Homebrew's PATH, so look in T3's home first."""
+    candidate = (home or t3_home()) / "bin" / "t3"
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return candidate
+    found = shutil.which("t3")
+    return Path(found) if found else None
+
+
+def create_pairing_code(
+    *, cli: Path | None = None, run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> str | None:
+    """A one-time, read-only pairing code from T3's CLI that expires in minutes, or None."""
+    cli = cli or t3_cli_path()
+    if cli is None:
+        return None
+    try:
+        result = run(
+            [str(cli), "auth", "pairing", "create", "--scope", T3_SCOPE, "--ttl", T3_PAIRING_TTL,
+             "--label", T3_CLIENT_NAME, "--json"],
+            capture_output=True, text=True, timeout=T3_PAIRING_TIMEOUT_SECONDS, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    output = result.stdout or ""
+    start, end = output.find("{"), output.rfind("}")
+    if result.returncode != 0 or start < 0 or end < start:
+        return None
+    try:
+        data = json.loads(output[start:end + 1])
+    except ValueError:
+        return None
+    code = data.get("credential") if isinstance(data, dict) else None
+    return code if isinstance(code, str) and code.strip() else None
+
+
+def copy_to_clipboard(text: str, *, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> bool:
+    try:
+        return run(["/usr/bin/pbcopy"], input=text, text=True, timeout=5, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def prepare_pairing_code() -> tuple[str | None, bool]:
+    """Make a pairing code for the approval page and copy it: (code, copied)."""
+    code = create_pairing_code()
+    return code, code is not None and copy_to_clipboard(code)
+
+
+def expiry_warning(credentials: T3Credentials | None, now: float | None = None) -> str | None:
+    """"expires in N days" when the sign-in ends within the warning window, else None."""
+    if credentials is None or credentials.expires_at is None:
+        return None
+    remaining = credentials.expires_at - (time.time() if now is None else now)
+    if remaining <= 0 or remaining > T3_EXPIRY_WARNING_SECONDS:
+        return None
+    days = int(remaining // 86400)
+    if days == 0:
+        return "expires today"
+    return f"expires in {days} day{'s' if days != 1 else ''}"
+
+
 def default_t3_credentials_path() -> Path:
     return default_config_dir() / "t3-code.json"
 
@@ -205,7 +274,7 @@ def connect_t3(
     """Run T3's OAuth sign-in for a read-only SidePulse session and store it.
 
     Opens T3's approval page; the user picks "Read only", pastes a pairing code
-    and approves. The browser returns to a one-shot listener on 127.0.0.1.
+    (``prepare_pairing_code`` puts one on the clipboard) and approves. The browser returns to a one-shot listener on 127.0.0.1.
     """
     origin = origin or t3_server_origin()
     if origin is None:

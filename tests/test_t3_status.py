@@ -4,9 +4,11 @@ import http.server
 import json
 import os
 import stat
+import subprocess
 import tempfile
 import threading
 import unittest
+import unittest.mock
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -607,6 +609,64 @@ class CredentialTests(unittest.TestCase):
             )
             self.assertEqual(t3_status.t3_server_origin(home), "http://127.0.0.1:3773")
             self.assertTrue(t3_status.t3_installed(home))
+
+
+class PairingTests(unittest.TestCase):
+    def test_pairing_code_is_one_time_read_only_and_short_lived(self) -> None:
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append((args, kwargs))
+            # Electron may print a warning line before the JSON.
+            output = 'warning: something\n' + json.dumps({"id": "p1", "credential": "PAIR-123"}, indent=2) + " "
+            return subprocess.CompletedProcess(args, 0, stdout=output, stderr="")
+
+        self.assertEqual(t3_status.create_pairing_code(cli=Path("/t3"), run=run), "PAIR-123")
+        args, kwargs = calls[0]
+        self.assertEqual(args[:4], ["/t3", "auth", "pairing", "create"])
+        self.assertEqual(args[args.index("--scope") + 1], "orchestration:read")
+        self.assertEqual(args.count("--scope"), 1)
+        self.assertEqual(args[args.index("--ttl") + 1], "5m")
+        self.assertIn("--json", args)
+        self.assertGreater(kwargs["timeout"], 0)
+
+    def test_pairing_code_failures_fall_back_to_manual(self) -> None:
+        def result(code, stdout):
+            return lambda args, **kwargs: subprocess.CompletedProcess(args, code, stdout=stdout, stderr="")
+
+        def broken(args, **kwargs):
+            raise subprocess.TimeoutExpired(args, 1)
+
+        for run in (result(1, '{"credential": "X"}'), result(0, "not json"), result(0, '{"id": "p1"}'),
+                    result(0, '{"credential": ""}'), broken):
+            self.assertIsNone(t3_status.create_pairing_code(cli=Path("/t3"), run=run))
+        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.object(t3_status.shutil, "which", return_value=None):
+            self.assertIsNone(t3_status.t3_cli_path(Path(tmp)))
+
+    def test_cli_path_prefers_t3s_own_launcher(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher = Path(tmp) / "bin" / "t3"
+            launcher.parent.mkdir()
+            launcher.write_text("#!/bin/sh\n")
+            launcher.chmod(0o755)
+            with unittest.mock.patch.object(t3_status.shutil, "which", return_value="/elsewhere/t3"):
+                self.assertEqual(t3_status.t3_cli_path(Path(tmp)), launcher)
+
+    def test_expiry_warning_starts_three_days_out(self) -> None:
+        now = 1_000_000.0
+        day = 86400
+
+        def warning(seconds_left):
+            return t3_status.expiry_warning(t3_status.T3Credentials("t", now + seconds_left), now)
+
+        self.assertIsNone(warning(4 * day))
+        self.assertEqual(warning(3 * day), "expires in 3 days")
+        self.assertEqual(warning(1.5 * day), "expires in 1 day")
+        self.assertEqual(warning(3600), "expires today")
+        # Expired sign-ins already ask for a reconnect through the poller state.
+        self.assertIsNone(warning(-1))
+        self.assertIsNone(t3_status.expiry_warning(t3_status.T3Credentials("t"), now))
+        self.assertIsNone(t3_status.expiry_warning(None, now))
 
 
 class FakeT3Server:

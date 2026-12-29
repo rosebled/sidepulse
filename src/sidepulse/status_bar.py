@@ -217,6 +217,9 @@ from .t3_status import (
     STATE_NEEDS_RECONNECT as T3_STATE_NEEDS_RECONNECT,
     T3Error,
     connect_t3,
+    expiry_warning as t3_expiry_warning,
+    load_t3_credentials,
+    prepare_pairing_code,
     t3_installed,
 )
 from .service_launch import service_is_running, stop_service
@@ -756,6 +759,7 @@ class StatusBarController(NSObject):
         self.event_server = None
         # The daemon follows T3 Code; the menu only offers to connect it.
         self.t3_connecting = False
+        self.t3_pairing_copied = False
         self.daemon_recovery_thread = None
         self.status_item = None
         self.status_icon_renderer = None
@@ -1861,6 +1865,8 @@ class StatusBarController(NSObject):
 
     def t3_menu_action_title(self) -> str | None:
         if self.t3_connecting:
+            if getattr(self, "t3_pairing_copied", False):
+                return "Connecting T3 Code… (paste the copied code in your browser)"
             return "Connecting T3 Code… (approve in your browser)"
         if not t3_installed():
             return None
@@ -1869,6 +1875,9 @@ class StatusBarController(NSObject):
             return "Reconnect T3 Code…"
         if state == T3_STATE_DISCONNECTED:
             return "Connect T3 Code…"
+        # Renew before the 30-day sign-in lapses and remote rows go quiet.
+        if warning := t3_expiry_warning(load_t3_credentials()):
+            return f"Reconnect T3 Code… ({warning})"
         return None
 
     @objc.IBAction
@@ -1876,15 +1885,19 @@ class StatusBarController(NSObject):
         if self.t3_connecting:
             return
         self.t3_connecting = True
+        self.t3_pairing_copied = False
 
         def run() -> None:
             try:
+                _code, self.t3_pairing_copied = prepare_pairing_code()
+                self.schedule_event_refresh()
                 connect_t3()
                 log_status_bar("t3 connected")
             except T3Error as exc:
                 log_status_bar(f"t3 connect failed: {exc}")
             finally:
                 self.t3_connecting = False
+                self.t3_pairing_copied = False
                 try:
                     daemon_command({"type": "t3_reconnect"})
                 except Exception as exc:

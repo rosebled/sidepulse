@@ -727,8 +727,16 @@ def cmd_sidepulse_t3(args: argparse.Namespace) -> int:
 
     command = getattr(args, "t3_command", "status")
     if command == "connect":
-        print("Opening T3 Code's approval page. Choose Read only, paste a pairing code")
-        print("(T3 Settings > Sharing & access, or `t3 auth pairing create`), then Approve.")
+        code, copied = t3_status.prepare_pairing_code()
+        if copied:
+            print("Copied a one-time pairing code to the clipboard (valid 5 minutes).")
+            print("Opening T3 Code's approval page. Choose Read only, paste the code, then Approve.")
+        elif code:
+            print(f"Pairing code (valid 5 minutes): {code}")
+            print("Opening T3 Code's approval page. Choose Read only, paste the code, then Approve.")
+        else:
+            print("Opening T3 Code's approval page. Choose Read only, paste a pairing code")
+            print("(T3 Settings > Sharing & access, or `t3 auth pairing create`), then Approve.")
         try:
             credentials = t3_status.connect_t3()
         except t3_status.T3Error as exc:
@@ -763,6 +771,8 @@ def cmd_sidepulse_t3(args: argparse.Namespace) -> int:
         return 1
     if credentials.expires_at:
         print(f"Connected until {datetime.fromtimestamp(credentials.expires_at):%Y-%m-%d}.")
+        if warning := t3_status.expiry_warning(credentials):
+            print(f"The T3 Code sign-in {warning}. Run `sidepulse t3 connect` to renew it.")
     print(f"Linked environments: {', '.join(label for _, label in poller.environments) or 'none'}")
     shown = [record for record in records if record.raw.get("sidepulse_status") != "idle"]
     if not shown:
