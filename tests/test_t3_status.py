@@ -637,11 +637,29 @@ class PairingTests(unittest.TestCase):
         def broken(args, **kwargs):
             raise subprocess.TimeoutExpired(args, 1)
 
+        def undecodable(args, **kwargs):
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
         for run in (result(1, '{"credential": "X"}'), result(0, "not json"), result(0, '{"id": "p1"}'),
-                    result(0, '{"credential": ""}'), broken):
+                    result(0, '{"credential": ""}'), broken, undecodable):
             self.assertIsNone(t3_status.create_pairing_code(cli=Path("/t3"), run=run))
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.object(t3_status.shutil, "which", return_value=None):
             self.assertIsNone(t3_status.t3_cli_path(Path(tmp)))
+
+    def test_braces_in_other_output_lines_do_not_hide_the_code(self) -> None:
+        output = 'warning: bad config {foo: 1}\n{"id": "p1", "credential": " PAIR-9 "}\nbye }\n'
+        run = lambda args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=output, stderr="")
+        self.assertEqual(t3_status.create_pairing_code(cli=Path("/t3"), run=run), "PAIR-9")
+
+    def test_no_code_is_made_while_t3_is_closed(self) -> None:
+        with (unittest.mock.patch.object(t3_status, "t3_server_origin", return_value=None),
+              unittest.mock.patch.object(t3_status, "create_pairing_code") as create):
+            self.assertEqual(t3_status.prepare_pairing_code(), (None, False))
+        create.assert_not_called()
+        with (unittest.mock.patch.object(t3_status, "t3_server_origin", return_value="http://127.0.0.1:1"),
+              unittest.mock.patch.object(t3_status, "create_pairing_code", return_value="PAIR-1"),
+              unittest.mock.patch.object(t3_status, "copy_to_clipboard", return_value=False)):
+            self.assertEqual(t3_status.prepare_pairing_code(), ("PAIR-1", False))
 
     def test_cli_path_prefers_t3s_own_launcher(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -665,6 +683,7 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(warning(3600), "expires today")
         # Expired sign-ins already ask for a reconnect through the poller state.
         self.assertIsNone(warning(-1))
+        self.assertIsNone(warning(float("nan")))
         self.assertIsNone(t3_status.expiry_warning(t3_status.T3Credentials("t"), now))
         self.assertIsNone(t3_status.expiry_warning(None, now))
 

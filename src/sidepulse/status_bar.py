@@ -213,6 +213,7 @@ from .sd_eject_guard_launch import (
 )
 from .origin import RELAY_ORIGIN_SEPARATOR, T3CODE_BUNDLE_ID, is_relayed_origin, is_t3code_origin
 from .t3_status import (
+    STATE_CONNECTED as T3_STATE_CONNECTED,
     STATE_DISCONNECTED as T3_STATE_DISCONNECTED,
     STATE_NEEDS_RECONNECT as T3_STATE_NEEDS_RECONNECT,
     T3Error,
@@ -1876,7 +1877,8 @@ class StatusBarController(NSObject):
         if state == T3_STATE_DISCONNECTED:
             return "Connect T3 Code…"
         # Renew before the 30-day sign-in lapses and remote rows go quiet.
-        if warning := t3_expiry_warning(load_t3_credentials()):
+        # Only while connected: with T3 closed, reconnecting can't work.
+        if state == T3_STATE_CONNECTED and (warning := t3_expiry_warning(load_t3_credentials())):
             return f"Reconnect T3 Code… ({warning})"
         return None
 
@@ -1886,6 +1888,7 @@ class StatusBarController(NSObject):
             return
         self.t3_connecting = True
         self.t3_pairing_copied = False
+        self.schedule_event_refresh()
 
         def run() -> None:
             try:
@@ -3879,14 +3882,16 @@ def build_menu(snapshot, state: StatusBarState, target: StatusBarController) -> 
             menu.addItem_(session_item)
 
     t3_title = target.t3_menu_action_title() if hasattr(target, "t3_menu_action_title") else None
-    if t3_title:
+    if t3_title and getattr(target, "t3_connecting", False):
+        # A targeted item would be re-enabled by the menu's auto-enabling.
+        menu.addItem_(disabled_menu_item(t3_title))
+    elif t3_title:
         t3_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
             t3_title,
             "connectT3Code:",
             "",
         )
         t3_item.setTarget_(target)
-        t3_item.setEnabled_(not getattr(target, "t3_connecting", False))
         menu.addItem_(t3_item)
 
     menu.addItem_(NSMenuItem.separatorItem())

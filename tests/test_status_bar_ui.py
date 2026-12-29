@@ -589,6 +589,22 @@ class T3MenuActionTests(StatusBarTestCase):
         self.assertIsNone(self.title(seconds_left=10 * day))
         self.assertEqual(self.title(seconds_left=2.5 * day), "Reconnect T3 Code… (expires in 2 days)")
         self.assertEqual(self.title(state=sb.T3_STATE_NEEDS_RECONNECT, seconds_left=-1), "Reconnect T3 Code…")
+        # With T3 closed or not yet polled, reconnecting can't work, so don't offer it.
+        for state in ("unavailable", None):
+            self.assertIsNone(self.title(state=state, seconds_left=day))
+
+    def test_connecting_item_stays_disabled_when_the_menu_opens(self):
+        self.controller.monitor.devices = []
+        self.controller.t3_connecting = True
+        try:
+            with (patch.object(sb, "load_ios_links", return_value=()),
+                  patch.object(sb, "t3_installed", return_value=True)):
+                menu = sb.build_menu(make_snapshot([]), sb.STATE_WORKING, self.controller)
+                menu.update()  # AppKit runs this before showing the menu.
+        finally:
+            self.controller.t3_connecting = False
+        item = next(item for item in menu.itemArray() if str(item.title()).startswith("Connecting T3 Code"))
+        self.assertFalse(item.isEnabled())
 
     def test_connecting_title_says_when_the_code_was_copied(self):
         self.assertEqual(self.title(connecting=True, copied=True),

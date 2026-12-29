@@ -160,20 +160,27 @@ def create_pairing_code(
         result = run(
             [str(cli), "auth", "pairing", "create", "--scope", T3_SCOPE, "--ttl", T3_PAIRING_TTL,
              "--label", T3_CLIENT_NAME, "--json"],
-            capture_output=True, text=True, timeout=T3_PAIRING_TIMEOUT_SECONDS, check=False,
+            capture_output=True, text=True, errors="replace", timeout=T3_PAIRING_TIMEOUT_SECONDS,
+            check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
+    if result.returncode != 0:
+        return None
+    # Electron can print other lines, some with braces, around the JSON object.
     output = result.stdout or ""
-    start, end = output.find("{"), output.rfind("}")
-    if result.returncode != 0 or start < 0 or end < start:
-        return None
-    try:
-        data = json.loads(output[start:end + 1])
-    except ValueError:
-        return None
-    code = data.get("credential") if isinstance(data, dict) else None
-    return code if isinstance(code, str) and code.strip() else None
+    decoder = json.JSONDecoder()
+    index = output.find("{")
+    while index >= 0:
+        try:
+            data, _end = decoder.raw_decode(output, index)
+        except ValueError:
+            data = None
+        code = data.get("credential") if isinstance(data, dict) else None
+        if isinstance(code, str) and code.strip():
+            return code.strip()
+        index = output.find("{", index + 1)
+    return None
 
 
 def copy_to_clipboard(text: str, *, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> bool:
@@ -184,7 +191,13 @@ def copy_to_clipboard(text: str, *, run: Callable[..., subprocess.CompletedProce
 
 
 def prepare_pairing_code() -> tuple[str | None, bool]:
-    """Make a pairing code for the approval page and copy it: (code, copied)."""
+    """Make a pairing code for the approval page and copy it: (code, copied).
+
+    Skipped while T3 Code is closed: connecting fails then, and a fresh code
+    would only overwrite the clipboard.
+    """
+    if t3_server_origin() is None:
+        return None, False
     code = create_pairing_code()
     return code, code is not None and copy_to_clipboard(code)
 
@@ -194,7 +207,7 @@ def expiry_warning(credentials: T3Credentials | None, now: float | None = None) 
     if credentials is None or credentials.expires_at is None:
         return None
     remaining = credentials.expires_at - (time.time() if now is None else now)
-    if remaining <= 0 or remaining > T3_EXPIRY_WARNING_SECONDS:
+    if not 0 < remaining <= T3_EXPIRY_WARNING_SECONDS:  # Also rejects NaN.
         return None
     days = int(remaining // 86400)
     if days == 0:
