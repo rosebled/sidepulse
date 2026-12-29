@@ -922,7 +922,7 @@ class StatusBarController(NSObject):
                 coalesced_menu_statuses(menu_statuses(snapshot, self.settings)),
             )
         self.status_item.setMenu_(build_menu(snapshot, state, self))
-        if self.settings_window is not None:
+        if self.settings_window is not None and self.settings_window.isVisible():
             self.refresh_t3_settings_status()
 
     def refresh_t3_settings_status(self) -> None:
@@ -1280,12 +1280,12 @@ class StatusBarController(NSObject):
             )
             save_settings(self.settings)
         except Exception as exc:
-            self.set_settings_message(f"Could not save {provider.title()} opener: {exc}")
+            self.set_settings_message(f"Could not save {opener_provider_name(provider)} opener: {exc}")
             self.settings = load_settings()
             self.refresh_settings_window()
             return
         self.set_settings_message(
-            f"{provider.title()} sessions: "
+            f"{opener_provider_name(provider)} sessions: "
             f"{provider_open_action_label(provider, action, self.settings)}."
         )
 
@@ -6243,6 +6243,10 @@ def add_history_timeframe_popup(parent, x: int, y: int, target):
     return popup
 
 
+def opener_provider_name(provider: str) -> str:
+    return "T3 Code" if provider == "t3code" else provider.title()
+
+
 def provider_open_actions(provider: str) -> tuple[str, ...]:
     if provider == "t3code":
         # "App" opens the thread in T3 Code; Terminal resumes the agent here.
@@ -7440,8 +7444,8 @@ def menu_origin_label(status: AgentStatus) -> str | None:
 def session_open_preference(settings, status: AgentStatus) -> str | None:
     """The remembered opener for a row.
 
-    A choice saved for this agent in T3 Code wins, then the T3 Code default
-    from Session Opening, then the agent's own default.
+    For T3-hosted rows a choice saved for this agent in T3 Code wins, then
+    the T3 Code row in Session Opening, which shows "T3 Code" until changed.
     """
     if is_t3code_origin(status.origin):
         saved = settings.session_open_preferences.get(
@@ -7449,9 +7453,7 @@ def session_open_preference(settings, status: AgentStatus) -> str | None:
         )
         if saved in SESSION_OPEN_CHOICES:
             return saved
-        t3_default = settings.session_open_action("t3code")
-        if t3_default is not None:
-            return t3_default
+        return settings.session_open_action("t3code") or default_provider_open_action("t3code")
     return settings.session_open_action(status.provider, status.origin)
 
 

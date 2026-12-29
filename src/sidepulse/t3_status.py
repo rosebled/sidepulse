@@ -245,13 +245,18 @@ def settings_status_text(
     if connecting:
         return "Connecting…"
     if state == STATE_CONNECTED:
+        warning = expiry_warning(credentials, now)
         parts = ["Connected"]
-        if credentials is not None and credentials.expires_at is not None:
-            parts[0] += f" until {datetime.fromtimestamp(credentials.expires_at):%Y-%m-%d}"
+        # The row is one short line: near expiry the warning replaces the date.
+        if not warning and credentials is not None and credentials.expires_at is not None:
+            try:
+                parts[0] += f" until {datetime.fromtimestamp(credentials.expires_at):%Y-%m-%d}"
+            except (ValueError, OverflowError, OSError):
+                pass
         if linked_environments is not None:
             machines = 1 + linked_environments
             parts.append(f"{machines} machine{'s' if machines != 1 else ''}")
-        if warning := expiry_warning(credentials, now):
+        if warning:
             parts.append(warning)
         return " · ".join(parts)
     if state == STATE_NEEDS_RECONNECT:

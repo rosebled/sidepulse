@@ -1035,6 +1035,10 @@ class WindowBuildTests(StatusBarTestCase):
             self.controller.refresh_t3_settings_status()
         self.assertEqual(self.controller.settings_fields["t3code_status"].stringValue(), "Connected · 5 machines")
 
+    def test_opener_message_names_t3_code(self):
+        self.assertEqual(sb.opener_provider_name("t3code"), "T3 Code")
+        self.assertEqual(sb.opener_provider_name("codex"), "Codex")
+
     def test_disconnect_removes_the_sign_in_and_tells_the_daemon(self):
         with (patch.object(sb, "delete_t3_credentials", return_value=True) as delete,
               patch.object(sb, "daemon_command") as daemon,
@@ -1049,10 +1053,13 @@ class WindowBuildTests(StatusBarTestCase):
         t3_row = make_status(provider="codex", origin="Codex in T3 Code")
         plain_row = make_status(provider="codex", origin="Codex CLI")
         settings = AgentMonitorSettings().with_provider_session_open_action("codex", sb.SESSION_OPEN_TERMINAL)
+        # Unset, the T3 row shows "T3 Code", so T3 rows open there, not by the agent's default.
+        self.assertEqual(sb.session_open_preference(settings, t3_row), sb.SESSION_OPEN_APP)
+        self.assertEqual(sb.session_open_preference(settings, plain_row), sb.SESSION_OPEN_TERMINAL)
+        settings = settings.with_provider_session_open_action("t3code", sb.SESSION_OPEN_TERMINAL)
         self.assertEqual(sb.session_open_preference(settings, t3_row), sb.SESSION_OPEN_TERMINAL)
         settings = settings.with_provider_session_open_action("t3code", sb.SESSION_OPEN_APP)
         self.assertEqual(sb.session_open_preference(settings, t3_row), sb.SESSION_OPEN_APP)
-        self.assertEqual(sb.session_open_preference(settings, plain_row), sb.SESSION_OPEN_TERMINAL)
         settings = settings.with_session_open_action("codex", sb.SESSION_OPEN_TERMINAL, t3_row.origin)
         self.assertEqual(sb.session_open_preference(settings, t3_row), sb.SESSION_OPEN_TERMINAL)
 

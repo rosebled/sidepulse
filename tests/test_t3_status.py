@@ -675,8 +675,11 @@ class PairingTests(unittest.TestCase):
         self.assertTrue(t3_status.settings_status_text("connected", fresh, linked_environments=0, now=now)
                         .endswith("· 1 machine"))
         expiring = t3_status.T3Credentials("t", now + 2 * 86400)
-        self.assertTrue(t3_status.settings_status_text("connected", expiring, linked_environments=4, now=now)
-                        .endswith("· 5 machines · expires in 2 days"))
+        self.assertEqual(t3_status.settings_status_text("connected", expiring, linked_environments=4, now=now),
+                         "Connected · 5 machines · expires in 2 days")
+        for broken in (float("nan"), float("inf"), 1e300):
+            self.assertEqual(t3_status.settings_status_text("connected", t3_status.T3Credentials("t", broken),
+                                                            linked_environments=4, now=now), "Connected · 5 machines")
         self.assertEqual(t3_status.settings_status_text("needs_reconnect", None), "Sign-in expired or revoked")
         self.assertEqual(t3_status.settings_status_text("unavailable", fresh), "T3 Code isn't running")
         self.assertEqual(t3_status.settings_status_text("disconnected", None), "Not connected")
