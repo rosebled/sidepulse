@@ -502,6 +502,17 @@ def uninstall_junie_hooks(
     return InstallResult("junie", config, target_log, changed, backup, dry_run)
 
 
+def configure_chatgpt_cloud_monitoring(enabled: bool) -> bool:
+    from .settings import default_settings_path, load_settings, save_settings
+
+    config = default_settings_path()
+    settings = load_settings(config)
+    changed = settings.chatgpt_cloud_enabled != enabled
+    if changed:
+        save_settings(settings.with_chatgpt_cloud_monitoring(enabled), config)
+    return changed
+
+
 def uninstall_opencode_hooks(
     log_path: Path | None = None,
     config_path: Path | None = None,

@@ -318,7 +318,7 @@ print(settings)
         status, output = self.run_piped_setup_in_terminal(
             b'\x1b[A', b' ', b'\x1bOB', b'\x1b[B', b' ',  # Junie and SD eject prevention.
             b'\r\x1b[B', b' ',  # Enter on a checkbox does not install. Skip the status-bar indicator.
-            b'\x1b[B', b'\x1b[B', b' ', b'\x1b[B', b' ',  # Claude Code and Grok.
+            b'\x1b[B', b'\x1b[B', b'\x1b[B', b' ', b'\x1b[B', b' ',  # Pass the app; Claude Code and Grok.
             b'\x1b[B', b' ', b' ', b'\x1b[B', b'\x1b[B', b'\r',  # Recheck Cursor and select Install.
             install_keys=b'\x1b[C',
         )
@@ -332,6 +332,7 @@ print(settings)
             'macOS integrations',
             '[x] SD card ejection prevention (system-wide, important for deep sleep)',
             '[x] Status-bar indicator',
+            '[x] SidePulse app in Applications (open from Spotlight or the Dock)',
             'Agent hooks',
             '[x] Codex',
             '[x] Claude Code',

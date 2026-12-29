@@ -562,34 +562,42 @@ either computer with:
 sidepulse service status
 ```
 
-### Claude Code plugin (cloud sessions)
+### Claude Code cloud sessions
 
 Claude Code sessions that run in the cloud don't read the hooks `sidepulse setup`
-installs on your computer. The plugin reports those sessions through the same
-relay, and needs nothing installed in the cloud environment except `python3`.
+installs on your computer. A one-line installer adds hooks to the cloud
+environment instead. It needs only `python3` and `curl` there: it downloads one
+standard-library script, and each hook posts the session's state through the
+same relay as a linked computer.
 
-1. Run `sidepulse link` on the computer with your SidePulse and copy the code
-   it prints.
-2. Add the plugin and paste the code when asked for the **SidePulse link code**:
-   - Cloud sessions: add the `inteliwear/sidepulse` marketplace at
-     [claude.ai/customize/plugins](https://claude.ai/customize/plugins), then
-     start a new session.
-   - Another computer or VM:
+1. Run `sidepulse link` on the computer with your SidePulse. Under **Link
+   Claude Code cloud sessions** it prints a prompt with your code filled in.
+   Paste it into Claude to have it do steps 2 and 3, or do them yourself.
+2. In the cloud environment's settings, add this line to the setup script:
 
-     ```sh
-     /plugin install sidepulse --marketplace inteliwear/sidepulse
-     ```
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/inteliwear/sidepulse/main/scripts/claude-hooks.sh | bash -s -- LINK_CODE
+   ```
 
-3. If the cloud environment limits network access, add `bridge.sidepulse.io`
-   to its allowed domains.
+3. Add `bridge.sidepulse.io` to the environment's allowed domains.
+4. Start a new session.
 
-The plugin stays quiet on a computer where the SidePulse background service is
-running, so local sessions aren't reported twice. It reports the main session's
-state (working, waiting for you, done); subagents and tool-level detail come
-only from the installed hooks. Each run appends a line to `report.log` in the
-plugin's data directory (`~/.claude/plugins/data/`), which never contains the
-code. Without the plugin options dialog, set `SIDEPULSE_LINK_CODE` in the
-environment instead.
+The code is a password for your SidePulse, and anyone who can use the
+environment can read its setup script. The installer never fails a session
+start; it prints what went wrong instead. Each hook run appends a line to
+`~/.claude/sidepulse/data/report.log`, which never contains the code.
+
+Sessions report their main state (working, waiting for you, done); subagents
+and tool-level detail come only from the installed hooks. On a computer where
+the SidePulse background service is running the hooks stay quiet, so local
+sessions aren't reported twice.
+
+The same hooks are available as a Claude Code plugin, for another computer or
+VM where SidePulse isn't installed. It asks for the link code when enabled:
+
+```sh
+/plugin install sidepulse --marketplace inteliwear/sidepulse
+```
 
 ## Third-party program status
 
@@ -639,6 +647,15 @@ changes. Launch agents normally from their Herdr panes. Herdr, SidePulse
 agent hooks, and `sidepulse wrap` share one SidePulse session per pane. Direct
 agent hooks take precedence when both report the same agent.
 
+SidePulse keeps resumed idle sessions and panes first reported as idle out of
+the menu until they show activity. This includes local and remote Herdr panes.
+Use `sidepulse status --all` to see them while they're inactive.
+
+Clicking a live local Herdr session selects its pane. If SidePulse can't bring
+the existing terminal forward, it attaches to the same pane in your preferred
+terminal. The Codex CLI startup update prompt stays out of Ask. Questions
+and approval requests still appear.
+
 SidePulse also reads agent status from enabled saved machines in Herdr's
 sidebar. Their rows name the machine in the tag, as in `[(Mac Mini) Project]`.
 If a machine becomes unreachable, its last known sessions show **Disconnected**
@@ -647,20 +664,22 @@ until it reconnects. Use Herdr to open those sessions.
 Use `herdr plugin log list --plugin sidepulse.status` to check plugin errors.
 Use `sidepulse setup herdr --uninstall` to remove it.
 
-### ChatGPT cloud conversations
+### Codex cloud threads
 
-Conversations that run on OpenAI's servers never fire local Codex hooks. While
-the ChatGPT desktop app is running, the SidePulse service reads the app's local
-thread catalog (`~/.codex/sqlite/codex.db`, read-only) every few seconds and
-shows a cloud conversation as working while its turn is streaming and as
-completed when it finishes. A finished conversation clears once you read it in
-the app. These sessions appear as Codex sessions with the origin **ChatGPT
-Cloud**. No setup or network access is needed.
+Codex threads that run on OpenAI's servers never fire local Codex hooks. While
+the ChatGPT desktop app is running on macOS, the SidePulse service follows the
+app's own log (`~/Library/Logs/com.openai.codex`, read-only) and shows a cloud
+thread as working when a turn starts, as Ask when it poses a question or needs
+an approval, and as completed when the turn finishes. These sessions appear as
+Codex sessions with the origin **ChatGPT Cloud**. No setup or network access is
+needed. It is on by default; turn it off with **Disable** next to ChatGPT in
+Settings → Agents.
 
-The catalog carries no question or approval state, so a cloud conversation
-that is waiting for you shows as working or completed, never as Ask. Nothing is
-reported while the desktop app is closed, and conversations that were already
-unread when the service started are not shown.
+Only events logged after the service starts are seen, and nothing is reported
+while the desktop app is closed. The app does not log every completion or
+request, so a state can occasionally be missed; a question dismissed without an
+answer stays on Ask until the thread's next turn. A session left on working or
+Ask clears after 12 hours.
 
 ## Battery LEDs
 
@@ -879,7 +898,32 @@ python3 -m pip install --user --break-system-packages -e .
 ln -sf "$(python3 -m site --user-base)/bin/sidepulse" ~/.local/bin/sidepulse
 ```
 
-### macOS installer
+### macOS app icon
+
+Setup and updates place a small `SidePulse.app` in `~/Applications`. It is a
+preselected item in the installer's menu, goes with the status-bar indicator,
+and can be skipped or removed with `sidepulse setup --no-app`. Setup also adds
+the `sidepulse` command's directory to your shell profile when it is not on
+`PATH`. Opening the app from Spotlight, Finder or the Dock
+starts the background service and the status-bar indicator if they are stopped,
+then opens the menu-bar menu (or Settings when the menu-bar icon is hidden). It
+contains only an icon and a script that runs `sidepulse menu`; another app
+already at that path is left untouched. Uninstalling the status-bar indicator
+removes it.
+
+### macOS app and installers
+
+Build a self-contained `SidePulse.app` and drag-to-Applications DMG:
+
+```sh
+python3 packaging/build_macos.py --version 0.1.0 --build-number 1.0.0 --unsigned
+```
+
+This creates an ad-hoc signed local test build under `dist/macos/`. See
+[`packaging/README.md`](packaging/README.md) for Developer ID signing,
+notarization, architecture options, and verification. The Mac App Store needs
+additional sandbox/runtime work; the full-featured DMG retains the existing
+integrations.
 
 A signed and notarized PKG release can be built with
 [`packaging/build_macos_pkg.sh`](packaging/build_macos_pkg.sh). See

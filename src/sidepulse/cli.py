@@ -64,6 +64,7 @@ from .relay import (
     clear_relay_channels,
     configure_outbound_channel,
     ensure_receiver_config,
+    claude_cloud_prompt,
     load_relay_config,
     relay_link_command,
     rotate_receiver_config,
@@ -223,6 +224,11 @@ def build_sidepulse_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Do not install or start the status-bar app.",
     )
+    setup.add_argument(
+        "--no-app",
+        action="store_true",
+        help="Do not put SidePulse.app in ~/Applications; remove the one setup installed.",
+    )
     setup.add_argument("--uninstall", action="store_true", help="Remove the selected provider hooks.")
     setup.set_defaults(func=cmd_sidepulse_setup)
 
@@ -304,6 +310,11 @@ def build_sidepulse_parser() -> argparse.ArgumentParser:
         help="Open SidePulse settings, even when the menu bar icon is hidden.",
     )
     settings.set_defaults(func=cmd_sidepulse_settings)
+    menu = subparsers.add_parser(
+        "menu",
+        help="Open the SidePulse menu-bar menu, starting the app if needed.",
+    )
+    menu.set_defaults(func=cmd_sidepulse_menu)
     add_sidepulse_sdejectguard_parser(subparsers)
     from .visualize import add_visualize_parser
 
@@ -807,7 +818,16 @@ def cmd_sidepulse_link(args: argparse.Namespace) -> int:
     if relay_config.receives_events:
         print("Run this command on the VM or other computer:")
         print()
-        print(f"  {relay_link_command(relay_config)}")
+        link_command = relay_link_command(relay_config)
+        print(f"  {link_command}")
+        print()
+        print("Link Claude Code cloud sessions")
+        print()
+        print("Paste this prompt into Claude, or add the line and the host to the")
+        print("cloud environment's settings yourself:")
+        print()
+        for line in claude_cloud_prompt(link_command).splitlines():
+            print(f"  {line}")
     else:
         print("Run `sidepulse relay receive` to let this Mac receive agent events.")
     print()
@@ -1117,6 +1137,12 @@ def cmd_sidepulse_sdejectguard_logs(args: argparse.Namespace) -> int:
     return 0
 
 
+def launcher_app_label() -> str:
+    from .status_bar_launch import launcher_app_path
+
+    return str(launcher_app_path())
+
+
 def cmd_sidepulse_relay(args: argparse.Namespace) -> int:
     try:
         if args.relay_command == "off":
@@ -1148,6 +1174,15 @@ def cmd_sidepulse_setup(args: argparse.Namespace) -> int:
             print(f"sidepulse: {exc}", file=sys.stderr)
             return 1
         print_install_results(results, dry_run=args.dry_run)
+
+    from .shell_path import ensure_command_on_path
+
+    profile = ensure_command_on_path(dry_run=args.dry_run)
+    if profile is not None:
+        action = "would add sidepulse to PATH in" if args.dry_run else "added sidepulse to PATH in"
+        print(f"command: {action} {profile}")
+        if not args.dry_run:
+            print("  open a new terminal to run sidepulse directly")
 
     from .service_launch import install_service
 
@@ -1187,6 +1222,29 @@ def cmd_sidepulse_setup(args: argparse.Namespace) -> int:
             print(f"{SD_EJECT_GUARD_DISPLAY_NAME}: {exc}", file=sys.stderr)
             return 1
         print_sd_eject_guard_result(guard_result)
+
+    # The app opens the status-bar menu, so it goes with the indicator.
+    from .shell_path import is_installed_copy
+
+    wants_app = not args.no_app and not args.no_status_bar
+    if not is_installed_copy():
+        pass  # A development checkout or self-contained app does not manage it.
+    elif args.dry_run:
+        print(f"app: would {'install' if wants_app else 'remove'} {launcher_app_label()}")
+    else:
+        from .status_bar_launch import install_launcher_app, other_app_in_the_way, uninstall_launcher_app
+
+        try:
+            if wants_app and other_app_in_the_way():
+                print(f"app: not installed; a different app is already at {launcher_app_label()}")
+                print("  move it to the Trash and run sidepulse setup again")
+            elif wants_app:
+                install_launcher_app()
+                print(f"app: installed {launcher_app_label()}")
+            elif uninstall_launcher_app():
+                print(f"app: removed {launcher_app_label()}")
+        except OSError as exc:
+            print(f"app: not installed ({exc})", file=sys.stderr)
 
     if args.no_status_bar:
         return herdr_result
@@ -1330,21 +1388,38 @@ def cmd_sidepulse_update(args: argparse.Namespace) -> int:
 
 
 def cmd_sidepulse_settings(_args: argparse.Namespace) -> int:
+    from . import ipc
+
+    return request_running_ui(lambda: ipc.request_settings_window(), "settings")
+
+
+def cmd_sidepulse_menu(_args: argparse.Namespace) -> int:
+    """What opening the app does: start whatever is stopped, then show the menu."""
+    from . import ipc
+
+    if sys.platform == "darwin":
+        from .service_launch import ensure_service_running
+
+        ensure_service_running()
+    return request_running_ui(lambda: ipc.request_status_menu(), "menu")
+
+
+def request_running_ui(request, name: str) -> int:
+    """Ask the menu-bar app for a window or menu, starting the app if it is stopped."""
     if sys.platform != "darwin":
-        print("SidePulse settings requires macOS.", file=sys.stderr)
+        print(f"SidePulse {name} requires macOS.", file=sys.stderr)
         return 1
-    from .ipc import request_settings_window
     from .status_bar_launch import install_launch_agent
 
-    if request_settings_window():
+    if request():
         return 0
     install_launch_agent(start=True)
     deadline = time.monotonic() + 10.0
     while time.monotonic() < deadline:
-        if request_settings_window():
+        if request():
             return 0
         time.sleep(0.1)
-    print("Could not open SidePulse settings. Check the status-bar logs.", file=sys.stderr)
+    print(f"Could not open SidePulse {name}. Check the status-bar logs.", file=sys.stderr)
     return 1
 
 

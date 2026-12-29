@@ -919,6 +919,23 @@ class WindowBuildTests(StatusBarTestCase):
                 f"control targets {target} which does not implement {selector}",
             )
 
+    def test_reopening_the_app_opens_the_menu_or_settings_when_the_icon_is_hidden(self):
+        clicks = []
+        button = SimpleNamespace(performClick_=clicks.append)
+        visible = [True]
+        self.controller.status_item = SimpleNamespace(isVisible=lambda: visible[0], button=lambda: button)
+        with (
+            patch.object(sb.StatusBarController, "show_settings_window") as settings,
+            patch.object(sb.StatusBarController, "refresh_"),
+        ):
+            self.assertTrue(self.controller.applicationShouldHandleReopen_hasVisibleWindows_(None, False))
+            self.assertEqual(clicks, [None])
+            settings.assert_not_called()
+            visible[0] = False
+            self.controller.show_status_menu()
+            self.assertEqual(clicks, [None])
+            settings.assert_called_once_with()
+
     def test_settings_window_builds(self):
         window = sb.build_settings_window(self.controller)
         self.assertIsNotNone(window)
@@ -932,6 +949,7 @@ class WindowBuildTests(StatusBarTestCase):
             "cursor_hook_status",
             "junie_hook_status",
             "devin_hook_status",
+            "chatgpt_cloud_status",
             "codex_session_opener",
             "claude_session_opener",
             "grok_session_opener",
@@ -961,6 +979,46 @@ class WindowBuildTests(StatusBarTestCase):
         )
         self.assertIn(setup.action(), ("openSetup:", b"openSetup:"))
         self.assertEqual(setup.target(), self.controller)
+
+    def test_claude_cloud_row_offers_setup_and_copies_the_prompt(self):
+        window = sb.build_settings_window(self.controller)
+        # walk_views visits nested views more than once.
+        buttons = list({id(view): view for view in walk_views(window.contentView())
+                        if isinstance(view, sb.NSButton) and str(view.action()) == "setUpClaudeCloud:"}.values())
+        self.assertEqual([str(button.title()) for button in buttons], ["Set Up…"])
+        # It sits in the same column as every Install button.
+        install = next(view for view in walk_views(window.contentView())
+                       if isinstance(view, sb.NSButton) and str(view.action()) == "installClaudeHooks:")
+        self.assertEqual(buttons[0].frame().origin.x, install.frame().origin.x)
+        self.assertEqual(buttons[0].frame().size.width, install.frame().size.width)
+
+        with (patch.object(sb, "claude_cloud_setup_prompt", return_value="the prompt"),
+              patch.object(sb, "show_claude_cloud_setup", return_value=True) as shown,
+              patch.object(sb, "NSPasteboard") as pasteboard):
+            self.controller.setUpClaudeCloud_(None)
+        shown.assert_called_once_with("the prompt")
+        pasteboard.generalPasteboard().setString_forType_.assert_called_once_with(
+            "the prompt", sb.NSPasteboardTypeString)
+
+        with (patch.object(sb, "claude_cloud_setup_prompt", return_value="the prompt"),
+              patch.object(sb, "show_claude_cloud_setup", return_value=False),
+              patch.object(sb, "NSPasteboard") as pasteboard):
+            self.controller.setUpClaudeCloud_(None)
+        pasteboard.generalPasteboard.assert_not_called()
+
+    def test_claude_cloud_dialog_shows_the_prompt_and_offers_to_copy_it(self):
+        alert = sb.claude_cloud_setup_alert("the prompt")
+        self.assertEqual([str(button.title()) for button in alert.buttons()], ["Copy Prompt", "Close"])
+        self.assertEqual(str(alert.accessoryView().documentView().string()), "the prompt")
+        self.assertFalse(alert.accessoryView().documentView().isEditable())
+
+    def test_claude_cloud_prompt_uses_this_macs_link_code(self):
+        from sidepulse.relay import RelayConfig
+        config = RelayConfig(server="https://bridge.sidepulse.io", receiver_channel="a" * 22)
+        with patch("sidepulse.relay.ensure_receiver_config", return_value=config):
+            prompt = sb.claude_cloud_setup_prompt()
+        self.assertIn(f"bash -s -- {'a' * 22}\n", prompt)
+        self.assertIn("bridge.sidepulse.io", prompt)
 
     def test_phpstorm_terminal_click_focuses_ide(self):
         status = make_status(origin="Claude CLI in PhpStorm")
@@ -1026,6 +1084,35 @@ class WindowBuildTests(StatusBarTestCase):
 
         resolve.assert_called_once()
         open_terminal.assert_called_once()
+
+    def test_primary_herdr_click_never_opens_a_desktop_thread_or_resumes_a_copy(self):
+        status = replace(
+            make_status(provider="codex", origin="Herdr"), event_name="HerdrStatus",
+            session_link="sidepulse://sessions?publisher=local&scope=herdr-" + "a" * 32 + "-" + "b" * 32,
+        )
+        sender = sb.build_session_menu_item(status, datetime.now(timezone.utc), self.controller)
+        self.assertEqual(sender.toolTip(), "Open this session in Herdr.")
+        settings = AgentMonitorSettings().with_provider_session_open_action("codex", sb.SESSION_OPEN_APP)
+        with (
+            patch.object(self.controller, "settings", settings),
+            patch.object(sb, "focus_herdr_pane", return_value=(123, "host: project", "herdr terminal attach term_1")) as pane,
+            patch.object(sb, "herdr_client_terminal") as client,
+            patch.object(sb, "focus_agent_terminal", return_value=True) as focus,
+            patch.object(sb, "open_terminal_command") as launch,
+            patch.object(sb, "open_url") as browser,
+        ):
+            self.controller.openSessionPrimary_(sender)
+            pane.assert_called_once_with(status, sb.live_pane_identity(status))
+            client.assert_called_once_with(123, "host: project")
+            focus.assert_called_once_with(client.return_value, provider="herdr")
+            launch.assert_not_called()
+            client.return_value = None
+            self.controller.openSessionPrimary_(sender)
+            self.assertEqual(launch.call_args.args, ("herdr terminal attach term_1",))
+            pane.side_effect = ValueError("pane closed")
+            self.controller.openSessionPrimary_(sender)
+            self.assertEqual(launch.call_count, 1)
+            browser.assert_not_called()
 
     def test_open_running_junie_session_uses_its_terminal_tab(self):
         status = make_status(provider="junie")

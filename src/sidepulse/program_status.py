@@ -20,6 +20,7 @@ KINDS = {'permission', 'question', 'auth'}
 SEGMENT = re.compile(r'[A-Za-z0-9_.+-]{1,32}\Z')
 MAX_BYTES = 65536
 MAX_SESSIONS = 64
+PROGRAM_ID_PREFIX = 'program:'
 CONTEXT_LIMITS = {'provider': 128, 'session_id': 512, 'agent_id': 512,
                   'cwd': 4096, 'origin': 512, 'display_name': 512, 'tool_name': 512,
                   'mode': 64, 'event_name': 128, 'source_name': 256, 'title': 512, 'title_source': 16}
@@ -419,7 +420,7 @@ class ProgramState:
 
     @staticmethod
     def _session_identity(key):
-        return 'program:' + hashlib.sha256(json.dumps(list(key)).encode()).hexdigest()
+        return PROGRAM_ID_PREFIX + hashlib.sha256(json.dumps(list(key)).encode()).hexdigest()
 
     def statuses(self, *, skip_scope=None) -> tuple[AgentStatus, ...]:
         """Current rows; ``skip_scope(scope)`` drops this machine's rows it names."""

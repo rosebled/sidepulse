@@ -1,4 +1,6 @@
+import json
 import os
+import shlex
 import sys
 import threading
 from pathlib import Path
@@ -8,6 +10,7 @@ import pytest
 
 from sidepulse import herdr
 from sidepulse.program_adapter import hook_report
+from sidepulse.program_presentation import ProgramMonitor
 from sidepulse.program_status import ProgramState, session_link_identity
 from sidepulse.program_transport import ProgramServer, daemon_command
 from sidepulse.terminal_wrap import StatusForwarder
@@ -53,6 +56,90 @@ def _scope(row):
 def _hook(session='native'):
     return hook_report('claude', {'session_id': session, 'hook_event_name': 'PermissionRequest',
                                  'tool_name': 'Bash', 'tool_input': {'command': 'pwd'}})
+
+
+def test_codex_update_picker_is_inactive_but_questions_still_show(integration, monkeypatch):
+    state, agent, _ = integration
+    agent.update(agent='codex', agent_status='blocked')
+    request = herdr._request
+    rule = 'startup_update'
+
+    def explain(endpoint, method, timeout, **params):
+        if method != 'agent.explain':
+            return request(endpoint, method, timeout, **params)
+        assert params == {'target': agent['pane_id']}
+        if rule is None:
+            raise herdr.StatusError('Unavailable')
+        return {'explain': {'agent': 'codex', 'matched_rule': {'id': rule}}}
+
+    monkeypatch.setattr(herdr, '_request', explain)
+    monitor = ProgramMonitor(state)
+    herdr.sync()
+    snapshot = monitor.snapshot()
+    # The fork shows idle panes as idle rows instead of hiding them.
+    assert [row.mode.value for row in snapshot.statuses] == ['idle_ready']
+    assert snapshot.aggregate.mode.value == 'idle_ready'
+    assert state.pending_events('phone')[-1][1]['status']['state'] == 'idle'
+
+    # A missing explanation must never suppress a potential approval.
+    for rule in (None, 'startup_update', 'live_strong_blocker'):
+        herdr.sync()
+        assert monitor.snapshot().aggregate.mode.value == (
+            'idle_ready' if rule == 'startup_update' else 'waiting_for_input'
+        )
+    state.submit(hook_report('codex', {'session_id': 'native', 'hook_event_name': 'PermissionRequest'}))
+    rule = 'startup_update'
+    herdr.sync()
+    assert monitor.snapshot().aggregate.representative.event_name == 'PermissionRequest'
+
+
+def test_focus_uses_stable_terminal_across_moves_and_refuses_reused_pane(integration, monkeypatch):
+    state, agent, snapshot = integration
+    state.submit(_hook())
+    row, = state.statuses()
+    identity = herdr.live_pane_identity(row)
+    endpoint = os.environ['HERDR_SOCKET_PATH']
+    sessions = [{'running': True, 'socket_path': endpoint + '.other', 'name': 'other'},
+                {'running': True, 'socket_path': endpoint, 'name': 'work'}]
+    monkeypatch.setattr(herdr, 'executable_path', lambda: '/test/bin/herdr')
+    monkeypatch.setattr(herdr, '_cli', lambda *args, **kwargs: json.dumps({'sessions': sessions}))
+    snapshot['agents'].insert(0, {**agent, 'terminal_id': 'lookalike'})
+    snapshot['workspaces'] = [{'workspace_id': 'w2', 'label': 'project'}]
+    agent.update(workspace_id='w2', pane_id='w2:p7')
+    focused = []
+
+    def request(path, method, timeout, **params):
+        assert path == endpoint
+        if method == 'session.snapshot':
+            return {'snapshot': snapshot}
+        assert params == {'pane_id': 'w2:p7'}
+        if method == 'pane.focus':
+            focused.append(params['pane_id'])
+            return {'pane': agent}
+        assert method == 'pane.process_info'
+        return {'process_info': {'shell_pid': 123}}
+
+    monkeypatch.setattr(herdr, '_request', request)
+    pid, title, attach = herdr.focus_pane(row, identity)
+    assert pid == 123 and title.endswith(': project')
+    assert shlex.split(attach) == ['/test/bin/herdr', '--session', 'work', 'terminal', 'attach', 'term-1']
+    agent['agent_session'] = {'kind': 'id', 'value': 'different'}
+    with pytest.raises(herdr.StatusError):
+        herdr.focus_pane(row, identity)
+    snapshot['agents'].remove(agent)
+    with pytest.raises(herdr.StatusError):
+        herdr.focus_pane(row, identity)
+    assert focused == ['w2:p7']
+
+
+def test_fresh_start_after_herdr_discovery_is_visible(integration):
+    state, agent, _ = integration
+    agent['agent_status'] = 'idle'
+    herdr.sync()
+    state.submit(hook_report('claude', {'session_id': 'native', 'hook_event_name': 'SessionStart',
+                                        'source': 'startup'}))
+    row, = ProgramMonitor(state).snapshot().statuses
+    assert row.session_id == 'native'
 
 
 @pytest.mark.parametrize('direct_first', [False, True])
@@ -270,8 +357,33 @@ def test_setup_skips_missing_herdr_only_when_it_is_not_explicitly_selected(selec
     assert setup_service == ['service']
 
 
+def test_remote_codex_update_does_not_mask_a_later_approval(monkeypatch):
+    from sidepulse import herdr_remote
+
+    rule = 'startup_update'
+
+    def cli(executable, *args, **kwargs):
+        if args == ('machine', 'list', '--json'):
+            return json.dumps([{'id': 'machine', 'label': 'Remote', 'enabled': True}])
+        if args == ('--machine', 'machine', 'agent', 'list'):
+            return json.dumps({'result': {'agents': [
+                {'terminal_id': 'term', 'pane_id': 'w1:p2', 'agent': 'codex', 'agent_status': 'blocked'},
+            ]}})
+        assert args == ('--machine', 'machine', 'agent', 'explain', 'w1:p2', '--json')
+        return json.dumps({'matched_rule': {'id': rule}})
+
+    monkeypatch.setattr(herdr_remote, '_cli', cli)
+    monkeypatch.setattr(herdr_remote, '_registration', lambda _: {'enabled': True})
+    state = ProgramState(publisher='test')
+    remote = herdr_remote.RemoteHerdrMonitor('herdr', threading.Event(), state.submit)
+    remote.poll()
+    assert ProgramMonitor(state).snapshot().aggregate.mode.value == 'idle_ready'
+    rule = 'trust_directory'
+    remote.poll()
+    assert ProgramMonitor(state).snapshot().aggregate.mode.value == 'waiting_for_input'
+
+
 def test_monitors_only_enabled_remote_machines_and_preserves_disconnect(monkeypatch):
-    import json
     import subprocess
 
     from sidepulse import herdr_remote
@@ -340,6 +452,12 @@ def test_monitors_only_enabled_remote_machines_and_preserves_disconnect(monkeypa
         ("Herdr · Machine A", "working"),
         ("Herdr · Machine B", "idle_ready"),
     }
+
+    reports["b"]["agent_status"] = "working"
+    monitor.poll()
+    reports["b"]["agent_status"] = "idle"
+    monitor.poll()
+    assert len(ProgramMonitor(state).snapshot().statuses) == 2
 
     del reports["a"]
     monitor.poll()

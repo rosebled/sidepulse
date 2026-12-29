@@ -18,6 +18,7 @@ LEGACY_LAUNCH_AGENT_FILENAME = f"{LEGACY_LAUNCH_AGENT_LABEL}.plist"
 PIXIEPULSE_LEGACY_LAUNCH_AGENT_LABEL = "com.pixiepulse.agentstatus"
 PIXIEPULSE_LEGACY_LAUNCH_AGENT_FILENAME = f"{PIXIEPULSE_LEGACY_LAUNCH_AGENT_LABEL}.plist"
 STATUS_BAR_DISPLAY_NAME = "SidePulse Status Bar"
+LAUNCHER_APP_ID = "io.sidepulse.launcher"
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,85 @@ def pixiepulse_legacy_launch_agent_path(home: Path | None = None) -> Path:
 
 def status_bar_launcher_path(home: Path | None = None) -> Path:
     return default_user_data_dir(home) / "sidepulse" / "status-bar" / STATUS_BAR_DISPLAY_NAME
+
+
+def launcher_app_path(home: Path | None = None) -> Path:
+    """The user's own Applications folder, which Spotlight and Launchpad index."""
+    return (home or Path.home()) / "Applications" / "SidePulse.app"
+
+
+def install_launcher_app(
+    app_path: Path | None = None,
+    *,
+    python_executable: Path | str | None = None,
+) -> bool:
+    """Create the small app that Spotlight, Finder and the Dock open.
+
+    It holds only an icon and a script that runs this installation's
+    ``sidepulse menu``. An app at that path that is not this launcher, such as
+    a self-contained build the user put there, is left alone.
+    """
+    app = app_path or launcher_app_path()
+    contents = app / "Contents"
+    info_path = contents / "Info.plist"
+    if other_app_in_the_way(app):
+        return False
+    from importlib import resources
+
+    from . import __version__
+
+    command = [str(python_executable or sys.executable), "-m", "sidepulse", "menu"]
+    files = {
+        info_path: plistlib.dumps({
+            "CFBundleName": "SidePulse",
+            "CFBundleDisplayName": "SidePulse",
+            "CFBundleIdentifier": LAUNCHER_APP_ID,
+            "CFBundleExecutable": "SidePulse",
+            "CFBundleIconFile": "SidePulse.icns",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": str(__version__).split("+")[0],
+            "LSUIElement": True,
+        }, sort_keys=False),
+        contents / "MacOS" / "SidePulse": (
+            "#!/bin/sh\nexec " + " ".join(shlex.quote(part) for part in command) + "\n"
+        ).encode(),
+        contents / "Resources" / "SidePulse.icns":
+            resources.files("sidepulse.resources").joinpath("SidePulse.icns").read_bytes(),
+    }
+    changed = False
+    for path, data in files.items():
+        if not path.is_file() or path.read_bytes() != data:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            changed = True
+    (contents / "MacOS" / "SidePulse").chmod(0o755)
+    if changed:
+        os.utime(app)  # Finder and Spotlight notice the new icon and version.
+    return changed
+
+
+def other_app_in_the_way(app_path: Path | None = None) -> bool:
+    """Whether something other than this launcher already sits at the app's path."""
+    app = app_path or launcher_app_path()
+    if not app.exists():
+        return False
+    try:
+        return plistlib.loads((app / "Contents" / "Info.plist").read_bytes()).get("CFBundleIdentifier") != LAUNCHER_APP_ID
+    except Exception:
+        return True
+
+
+def uninstall_launcher_app(app_path: Path | None = None) -> bool:
+    app = app_path or launcher_app_path()
+    try:
+        ours = plistlib.loads((app / "Contents" / "Info.plist").read_bytes()).get("CFBundleIdentifier") == LAUNCHER_APP_ID
+    except Exception:
+        return False
+    if ours:
+        import shutil
+
+        shutil.rmtree(app)
+    return ours
 
 
 def launch_agent_installed(plist_path: Path | None = None) -> bool:
@@ -142,6 +222,8 @@ def uninstall_launch_agent(plist_path: Path | None = None) -> LaunchAgentResult:
     changed = target.exists()
     if target.exists():
         target.unlink()
+    if plist_path is None:
+        uninstall_launcher_app()
     return LaunchAgentResult(
         label=LAUNCH_AGENT_LABEL,
         plist_path=target,
@@ -192,8 +274,11 @@ def restart_launch_agent(plist_path: Path) -> None:
         ["launchctl", "bootstrap", launch_domain(), str(plist_path)],
         check=True,
     )
+    # Loading the agent starts it. Start it only if that did not: killing the
+    # process launchd has just started makes launchd wait ten seconds before
+    # it starts the agent again.
     subprocess.run(
-        ["launchctl", "kickstart", "-k", f"{launch_domain()}/{LAUNCH_AGENT_LABEL}"],
+        ["launchctl", "kickstart", f"{launch_domain()}/{LAUNCH_AGENT_LABEL}"],
         check=False,
     )
 
